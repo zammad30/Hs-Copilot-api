@@ -2,7 +2,60 @@
 
 Source: docs/api-contract.md (frontend view). Goal: close these gaps in the contract BEFORE the code that needs them. Order of work for every gap: you decide -> update docs/api-contract.md -> update the frontend zod schemas and MSW handlers if the answer changes them -> backend code.
 
+## Status (contract version 1, 2026-11-26)
+
+All gaps are closed in docs/api-contract.md. The text of each gap below is kept as history. Where the final answer differs from the default written in the gap, this table wins.
+
+| Gap        | Status          | Final answer                                                                                                                                                               |
+| ---------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G01, G02   | closed          | UUID v4 and ISO 8601 with milliseconds. The frontend has no id or date format check                                                                                        |
+| G03        | closed, changed | `method_not_allowed` dropped (unknown method is 404). `invalid_invite` (400) added. `ai_service_unavailable` and `ai_service_timeout` appear only in `AgentRun.error.code` |
+| G04        | closed          | As the default. The UI never shows `details`                                                                                                                               |
+| G05        | closed, changed | Default `pageSize` 20, maximum 500 (the UI scans batches with 500)                                                                                                         |
+| G06        | closed          | `updatedAt`, `createdAt`, `confidence`, default `-updatedAt`                                                                                                               |
+| G07        | closed, changed | `confidenceBand` is later (the UI does not send it)                                                                                                                        |
+| G08        | closed, decided | Reject unknown body fields with 422                                                                                                                                        |
+| G09, G10   | closed          | Confidence 0 to 100. Codes returned dotted (4.2.rest), confirmed by the frontend                                                                                           |
+| G11        | closed          | As the default                                                                                                                                                             |
+| G12        | closed, decided | `/health` pings the database from Phase 2, 503 if down                                                                                                                     |
+| G13        | provisional     | Cookie text is a target. Final in Phase 3 (open decision 3)                                                                                                                |
+| G14, G15   | closed, changed | Sign-up password 8 to 128, sign-in password 1 to 128, email at most 254                                                                                                    |
+| G16        | closed, decided | Demo mode, always `{ok:true}`, no email, no confirm endpoint                                                                                                               |
+| G17, G19   | closed          | As the default                                                                                                                                                             |
+| G18        | closed          | As the default. No frontend caller yet                                                                                                                                     |
+| G20        | closed, decided | Single-use token link and `POST /auth/accept-invite`. The token is returned as `Member.inviteToken`                                                                        |
+| G21        | closed, decided | Role matrix as written. The UI today disables only admin settings                                                                                                          |
+| G22        | provisional     | Limits are a target. The mechanism is a Phase 3 proposal                                                                                                                   |
+| G23 to G29 | closed          | As the default                                                                                                                                                             |
+| G30        | closed, changed | Description limit 1000                                                                                                                                                     |
+| G31        | closed, decided | Placeholders while the run works. `Classification.agentRunId` added                                                                                                        |
+| G32 to G35 | closed          | As the default. The UI always sends an override reason                                                                                                                     |
+| G36        | closed, decided | Plan gate only, flow later                                                                                                                                                 |
+| G37 to G39 | closed          | As the default                                                                                                                                                             |
+| G40        | closed          | Summary shape with empty arrays. The frontend list schema requires the three arrays                                                                                        |
+| G41, G42   | closed          | As the default                                                                                                                                                             |
+| G43        | closed, decided | Step state `failed`, `AgentRun.error`, `POST /agent-runs/:id/retry`                                                                                                        |
+| G44        | closed          | As the default. The UI polls every 1000 ms                                                                                                                                 |
+| G45        | closed, changed | Step ids `extract`, `search`, `notes`, `rank`                                                                                                                              |
+| G46, G47   | closed          | As the default                                                                                                                                                             |
+| G48        | closed, changed | Mapping `{description, sku?, material?}`. `intendedUse` and `origin` are not mappable. `Classification.sku?` added                                                         |
+| G49        | closed, changed | 5 MB, 500 rows, 1000 characters per description                                                                                                                            |
+| G50        | closed, decided | Reject the whole file with `invalid_csv`. The UI uploads a cleaned file                                                                                                    |
+| G51        | closed          | As the default                                                                                                                                                             |
+| G52        | closed, decided | `Batch.failed` added                                                                                                                                                       |
+| G53        | later           | No `GET /batches`. Home uses no batch endpoint                                                                                                                             |
+| G54 to G56 | closed          | As the default. Bulk approve takes only `needs_review` rows                                                                                                                |
+| G57        | closed          | Envelope confirmed by the frontend                                                                                                                                         |
+| G58, G59   | closed          | As the default                                                                                                                                                             |
+| G60        | closed, changed | `requireReviewBelow` default 80                                                                                                                                            |
+| G61        | closed          | A server proposal. No frontend caller yet                                                                                                                                  |
+| G62        | closed          | Public                                                                                                                                                                     |
+| G63, G64   | closed          | Version line added. Frontend follow-ups are at the end of the contract                                                                                                     |
+
+Deviations from the gap defaults, with the decisions behind them, are in docs/decisions.md.
+
 How to read each item:
+
 - **Gap**: what the contract does not say.
 - **Default**: my proposal. If you say "accept defaults", this is what goes into the contract.
 - **You decide**: marked `DECIDE` when the choice changes what the user sees or what the frontend must change. Marked `ok` when the default is a safe technical standard.
@@ -34,31 +87,31 @@ Accept all defaults except the 10 `DECIDE` items below. Everything else is a sta
 
 **G03 Error codes.** Gap: only a few codes appear (`not_found`, `validation_error`, `plan_limit_reached`, `nothing_to_undo`). Default list (code, HTTP status):
 
-| Code | Status | Used when |
-|---|---|---|
-| `bad_request` | 400 | Malformed JSON, wrong content type |
-| `unauthenticated` | 401 | No session, expired session |
-| `invalid_credentials` | 401 | Wrong email or password (same message for both) |
-| `forbidden` | 403 | Role not allowed |
-| `plan_limit_reached` | 403 | As in the contract (`details.reason`) |
-| `not_found` | 404 | Unknown id, other workspace, expired record, unknown route |
-| `method_not_allowed` | 405 | Wrong method on a known path |
-| `conflict` | 409 | Generic state conflict |
-| `invalid_state` | 409 | Action not allowed in the current state (for example deciding while the run is still working) |
-| `nothing_to_undo` | 409 | As in the contract |
-| `no_open_question` | 409 | Answer sent but no question is open |
-| `email_taken` | 409 | Sign-up with an existing email |
-| `last_admin` | 409 | Remove or demote the last admin |
-| `cannot_modify_self` | 409 | Remove or demote yourself |
-| `file_too_large` | 413 | Upload over the size limit |
-| `unsupported_media_type` | 415 | Upload is not a CSV |
-| `validation_error` | 422 | Bad input (details in G04) |
-| `invalid_csv` | 422 | CSV cannot be used (details in G50) |
-| `rate_limited` | 429 | Too many requests (`Retry-After` header) |
-| `internal_error` | 500 | Anything unexpected. Generic message |
-| `ai_service_unavailable` | 502 | AI service down or errored |
-| `service_unavailable` | 503 | Database or service not ready |
-| `ai_service_timeout` | 504 | AI service too slow |
+| Code                     | Status | Used when                                                                                     |
+| ------------------------ | ------ | --------------------------------------------------------------------------------------------- |
+| `bad_request`            | 400    | Malformed JSON, wrong content type                                                            |
+| `unauthenticated`        | 401    | No session, expired session                                                                   |
+| `invalid_credentials`    | 401    | Wrong email or password (same message for both)                                               |
+| `forbidden`              | 403    | Role not allowed                                                                              |
+| `plan_limit_reached`     | 403    | As in the contract (`details.reason`)                                                         |
+| `not_found`              | 404    | Unknown id, other workspace, expired record, unknown route                                    |
+| `method_not_allowed`     | 405    | Wrong method on a known path                                                                  |
+| `conflict`               | 409    | Generic state conflict                                                                        |
+| `invalid_state`          | 409    | Action not allowed in the current state (for example deciding while the run is still working) |
+| `nothing_to_undo`        | 409    | As in the contract                                                                            |
+| `no_open_question`       | 409    | Answer sent but no question is open                                                           |
+| `email_taken`            | 409    | Sign-up with an existing email                                                                |
+| `last_admin`             | 409    | Remove or demote the last admin                                                               |
+| `cannot_modify_self`     | 409    | Remove or demote yourself                                                                     |
+| `file_too_large`         | 413    | Upload over the size limit                                                                    |
+| `unsupported_media_type` | 415    | Upload is not a CSV                                                                           |
+| `validation_error`       | 422    | Bad input (details in G04)                                                                    |
+| `invalid_csv`            | 422    | CSV cannot be used (details in G50)                                                           |
+| `rate_limited`           | 429    | Too many requests (`Retry-After` header)                                                      |
+| `internal_error`         | 500    | Anything unexpected. Generic message                                                          |
+| `ai_service_unavailable` | 502    | AI service down or errored                                                                    |
+| `service_unavailable`    | 503    | Database or service not ready                                                                 |
+| `ai_service_timeout`     | 504    | AI service too slow                                                                           |
 
 `DECIDE` only if the frontend already branches on a code that is not here. Needs: recon item 9.
 
@@ -100,14 +153,14 @@ Accept all defaults except the 10 `DECIDE` items below. Everything else is a sta
 
 **G21 Role matrix.** Gap: the contract only says Members and Review rules are read-only for non-admins. Default (to be checked against what the UI hides):
 
-| Action | analyst | reviewer | admin |
-|---|---|---|---|
-| View classifications, batches, library, export | yes | yes | yes |
-| Create classification, upload batch, answer agent question | yes | yes | yes |
-| Decide (approve, reject, override, request info, undo), bulk approve | no | yes | yes |
-| Delete classification | no | yes | yes |
-| View members and review rules | yes | yes | yes |
-| Change members, roles, review rules, workspace name or default | no | no | yes |
+| Action                                                               | analyst | reviewer | admin |
+| -------------------------------------------------------------------- | ------- | -------- | ----- |
+| View classifications, batches, library, export                       | yes     | yes      | yes   |
+| Create classification, upload batch, answer agent question           | yes     | yes      | yes   |
+| Decide (approve, reject, override, request info, undo), bulk approve | no      | yes      | yes   |
+| Delete classification                                                | no      | yes      | yes   |
+| View members and review rules                                        | yes     | yes      | yes   |
+| Change members, roles, review rules, workspace name or default       | no      | no       | yes   |
 
 `DECIDE`. Needs: recon 12.
 
@@ -207,7 +260,7 @@ Accept all defaults except the 10 `DECIDE` items below. Everything else is a sta
 
 **G63 Contract copies.** Gap: one truth or two (decision 8). Default: both repos keep an identical `docs/api-contract.md`. A line at the top says `Contract version: N` and goes up with every change. Rule: a contract change is made in the same week in both repos. The frontend zod schemas are copied into a backend test folder and used by contract tests. `ok`.
 
-**G64 Frontend changes this phase may cause.** Track these so nothing drifts: error codes (G03), reset confirm (G16), invite token and accept page (G20), in-progress classification shape (G31), agent run `failed` and retry (G43), batch `failed` count and `GET /batches` (G52, G53), `/me` shape (G18), `credentials: "include"` and real sign-in (G13). The frontend chat does these after the backend works, except contract-level changes, which are made first.
+**G64 Frontend changes this phase may cause.** Track these so nothing drifts: error codes (G03), reset page text (G16), invite token and accept page (G20), in-progress classification shape (G31), agent run `failed` and retry (G43), batch `failed` count and `GET /batches` (G52, G53), `/me` shape (G18), `credentials: "include"` and real sign-in (G13). The frontend chat does these after the backend works, except contract-level changes, which are made first.
 
 ---
 
