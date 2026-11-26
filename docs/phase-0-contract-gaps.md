@@ -1,0 +1,247 @@
+# Phase 0: contract gap list
+
+Source: docs/api-contract.md (frontend view). Goal: close these gaps in the contract BEFORE the code that needs them. Order of work for every gap: you decide -> update docs/api-contract.md -> update the frontend zod schemas and MSW handlers if the answer changes them -> backend code.
+
+How to read each item:
+- **Gap**: what the contract does not say.
+- **Default**: my proposal. If you say "accept defaults", this is what goes into the contract.
+- **You decide**: marked `DECIDE` when the choice changes what the user sees or what the frontend must change. Marked `ok` when the default is a safe technical standard.
+- **Needs**: what I need to know from the frontend before I can be sure (see the recon prompt at the end).
+- **Phase**: when the backend first needs the answer.
+
+## Quick path
+
+Accept all defaults except the 10 `DECIDE` items below. Everything else is a standard choice I can close for you.
+
+1. G12 `/health` touches the database or not.
+2. G16 How password reset finishes (real email or demo mode).
+3. G20 How an invited person joins (no email provider on a free plan).
+4. G21 Who may do what (role matrix).
+5. G31 What a classification looks like while its agent run is still working.
+6. G36 Second approver: build the flow now or later.
+7. G43 Agent run failure: add a `failed` state and a retry endpoint (contract and frontend change).
+8. G50 Batch CSV with bad rows: reject the file or skip the rows.
+9. G52 Batch rows that fail: add a `failed` count (contract and frontend change).
+10. G08 Unknown fields in a request body: reject or ignore.
+
+---
+
+## A. Basics every endpoint needs (Phase 1)
+
+**G01 IDs.** Gap: format not stated (`id: string`). Default: UUID v4, lowercase, for every record (user, workspace, classification, batch, member, audit entry, agent run). Agent run step ids are fixed slugs (G45), not UUIDs. `ok`. Needs: fixture ids and any id regex in frontend zod.
+
+**G02 Timestamps.** Gap: format not stated. Default: ISO 8601 UTC with milliseconds and `Z` (`2026-11-26T11:24:25.995Z`), including `periodEnd`, `expiresAt`, `lastActiveAt`. `ok`.
+
+**G03 Error codes.** Gap: only a few codes appear (`not_found`, `validation_error`, `plan_limit_reached`, `nothing_to_undo`). Default list (code, HTTP status):
+
+| Code | Status | Used when |
+|---|---|---|
+| `bad_request` | 400 | Malformed JSON, wrong content type |
+| `unauthenticated` | 401 | No session, expired session |
+| `invalid_credentials` | 401 | Wrong email or password (same message for both) |
+| `forbidden` | 403 | Role not allowed |
+| `plan_limit_reached` | 403 | As in the contract (`details.reason`) |
+| `not_found` | 404 | Unknown id, other workspace, expired record, unknown route |
+| `method_not_allowed` | 405 | Wrong method on a known path |
+| `conflict` | 409 | Generic state conflict |
+| `invalid_state` | 409 | Action not allowed in the current state (for example deciding while the run is still working) |
+| `nothing_to_undo` | 409 | As in the contract |
+| `no_open_question` | 409 | Answer sent but no question is open |
+| `email_taken` | 409 | Sign-up with an existing email |
+| `last_admin` | 409 | Remove or demote the last admin |
+| `cannot_modify_self` | 409 | Remove or demote yourself |
+| `file_too_large` | 413 | Upload over the size limit |
+| `unsupported_media_type` | 415 | Upload is not a CSV |
+| `validation_error` | 422 | Bad input (details in G04) |
+| `invalid_csv` | 422 | CSV cannot be used (details in G50) |
+| `rate_limited` | 429 | Too many requests (`Retry-After` header) |
+| `internal_error` | 500 | Anything unexpected. Generic message |
+| `ai_service_unavailable` | 502 | AI service down or errored |
+| `service_unavailable` | 503 | Database or service not ready |
+| `ai_service_timeout` | 504 | AI service too slow |
+
+`DECIDE` only if the frontend already branches on a code that is not here. Needs: recon item 9.
+
+**G04 `validation_error` details shape.** Gap: `details?: unknown`. Default: `details: { issues: [ { path: "attributes.origin", message: "Too long" } ] }`, `path` in dot form, messages in English, one entry per problem. `ok`. Needs: how the UI shows field errors (recon 9).
+
+**G05 Pagination.** Gap: defaults and limits. Default: `page` starts at 1, default `pageSize` 20, max 100. A page past the end returns `items: []` with the real `total`. `page` or `pageSize` that is not a positive integer, or over the max: 422. `ok`. Needs: the page sizes the frontend sends (recon 1).
+
+**G06 Sorting.** Gap: `sort` values are not listed. Default: `sort=<field>` ascending or `sort=-<field>` descending, one field. Allowed fields for classifications: `createdAt`, `updatedAt`, `confidence`. Default order: `-updatedAt`. Ties break by `id`. Unknown field: 422. `DECIDE` only if the UI offers other sorts. Needs: recon 2.
+
+**G07 Filters.** Gap: `confidenceBand` values and thresholds are not defined. `search` meaning is not defined. Default: `status` uses the four contract values. `confidenceBand` uses the bands and thresholds the UI already uses (to be copied from the frontend). `search` is a case-insensitive "contains" on description, suggested code and final code. `expiring` accepts `true` or `false`. Empty list value (`status=`) means no filter. Unknown query params: ignored. Invalid enum value: 422. `ok`. Needs: recon 3.
+
+**G08 Unknown fields in bodies.** Gap: not stated. Options: reject with 422 (typos and attempts like `{plan: "team"}` on `PATCH /workspace` are caught) or silently ignore. Default: reject. `DECIDE`.
+
+**G09 Confidence scale.** Gap: `confidence: number` has no range. The Meter shows 0 to 100. Default: number from 0 to 100 with at most 1 decimal, same scale for candidates and for the review-rule thresholds. `ok`. Needs: recon 4 (the frontend may use 0 to 1).
+
+**G10 HS code format.** Gap: input accepted vs what is returned. Default: accept digits with or without dots, spaces or hyphens (separators ignored, as the contract says). Return one canonical form per destination, the same form the frontend `CodeText` shows (for example `8518.30.0000`). Stored as digits only. `ok`. Needs: recon 5.
+
+**G11 Headers.** Gap: not stated. Default: JSON only (`Content-Type: application/json`), request body limit 100 KB (CSV upload has its own limit, G50). Responses carry `X-Request-Id`. Authenticated responses send `Cache-Control: no-store`. `GET /plans` and `GET /evaluation/summary` send `Cache-Control: public, max-age=300`. CORS: only the configured frontend origins, with credentials, methods `GET POST PUT PATCH DELETE`. `ok`.
+
+**G12 `/health`.** Gap: it only says 200 `{status:"ok"}`. This is the wake-up check of the frontend. If it does not touch the database, the waking screen can disappear while the free database is still asleep. Default: `/health` runs a very cheap database ping (3 second limit). Success: 200 `{status:"ok"}`. Database down: 503 with the standard error shape. Needs no session. `DECIDE`. Phase: 2 (until then it just answers ok).
+
+## B. Auth and sessions (Phase 3)
+
+**G13 Session transport.** Gap: the contract says nothing about cookies or tokens. Default: decided in Phase 3 (decision 3). The contract will state: cookie name, `HttpOnly`, `Secure`, `SameSite` (depends on the Vercel rewrite), lifetime (for example 7 days, sliding), CSRF protection for non-GET requests. Frontend change: `credentials: "include"` and a sign-in flow without the mock session. `ok` (we revisit in Phase 3).
+
+**G14 Sign-in.** Gap: failure behaviour. Default: 200 `{session}` and sets the cookie. Wrong email or wrong password: the same 401 `invalid_credentials`. Rate limit per IP and per email: 429. `ok`.
+
+**G15 Sign-up.** Gap: what it creates. Default: creates a user, a workspace and an `admin` member on the `free` plan, signs the user in (cookie) and returns 201 `{session}`. Email is trimmed and lowercased. Existing email: 409 `email_taken`. Password: 10 to 128 characters. Name: 1 to 100 characters. Workspace name default: `<name>'s workspace`. No email verification (no email provider on the free tier). `ok`.
+
+**G16 Reset.** Gap: `POST /auth/reset {email}` has no second step, so a user can never set a new password. Options: (a) real email with a link (needs a mail service, free tiers are tight), (b) demo mode: the endpoint always returns `{ok:true}`, and a second endpoint `POST /auth/reset/confirm {token, password}` exists but the token is shown only in the server log (not usable by a real visitor). Default: (b) plus a clear note in the UI "Password reset is disabled in this demo". The endpoint always returns `{ok:true}` whether or not the email exists. `DECIDE`.
+
+**G17 Sign-out.** Default: 204, clears the cookie, works even with no session. `ok`.
+
+**G18 `GET /me`.** Gap: "current user + workspaces" has no shape. Default: `{ userId, email, name, workspaces: [ { id, name, role } ] }`. `PATCH /me {name}` returns `{name}` (as the contract says). Name: 1 to 100 characters after trimming. `ok`. Needs: the frontend schema for `/me` (recon 10).
+
+**G19 More than one workspace.** Gap: `Session` has one `workspaceId`, `/me` returns a list, and there is no switch endpoint. Default: one workspace per user for now, so `workspaces` always has one item. Switching is out of scope. `ok`.
+
+**G20 Joining by invite.** Gap: a member can be `invited`, but nothing lets them accept. Email is not available on a free plan. If sign-up simply joined a workspace by matching email, anyone who knows an invited address could join without owning it. Default: the admin copies an invite link with a random single-use token (shown once in the Members tab). New endpoint `POST /auth/accept-invite {token, name, password}` creates the user and joins the workspace. Token expires after 7 days. "Resend invite" creates a new token and invalidates the old one. `DECIDE`. Frontend change: invite link UI, accept page.
+
+**G21 Role matrix.** Gap: the contract only says Members and Review rules are read-only for non-admins. Default (to be checked against what the UI hides):
+
+| Action | analyst | reviewer | admin |
+|---|---|---|---|
+| View classifications, batches, library, export | yes | yes | yes |
+| Create classification, upload batch, answer agent question | yes | yes | yes |
+| Decide (approve, reject, override, request info, undo), bulk approve | no | yes | yes |
+| Delete classification | no | yes | yes |
+| View members and review rules | yes | yes | yes |
+| Change members, roles, review rules, workspace name or default | no | no | yes |
+
+`DECIDE`. Needs: recon 12.
+
+**G22 Rate limits.** Gap: none stated. Default: sign-in and reset 10 per 15 minutes per IP, classification create 30 per hour per user (protects AI cost and free quotas), others 300 per minute per user. Over the limit: 429 `rate_limited`, `Retry-After` header, `details: { retryAfterSeconds }`. `ok`.
+
+## C. Workspace, plans, usage (Phase 4)
+
+**G23 Usage period.** Gap: "month" is not defined. Default: calendar month in UTC. `periodEnd` is the first instant of the next month. On a new month `classificationsUsed` and `batchUploadsUsed` reset to 0 for monthly plans. The free plan counts lifetime and never resets. `ok`.
+
+**G24 Race conditions.** Gap: two requests at the same moment at the limit. Default: the limit check and the usage increment happen in one database transaction with a lock, so the limit can never be passed. `ok`.
+
+**G25 `PATCH /workspace`.** Gap: rules. Default: admin only. `name` 1 to 80 characters trimmed, `defaultJurisdiction` one of the six values. Any other field (`plan`, `limits`, `usage`) gets 422 (see G08). `ok`.
+
+**G26 New workspace defaults.** Gap: not stated. Default: plan `free`, `defaultJurisdiction` `US_HTS`, review rules from G61. `ok`.
+
+**G27 Expiry storage.** Gap: stored or computed. Default: only `createdAt` is stored. `expiresAt = createdAt + auditRetentionDays` of the workspace's current plan, computed when read. Expired records are hidden at once and removed later by a cleanup that runs on write requests (no cron on a free tier). This matches the mock, where a plan switch changes expiry at once. `ok`.
+
+**G28 Expiring window.** The contract formula is clear: `min(30, auditRetentionDays / 3)` days. Free: 10 days. Solo and Team: 30 days. No gap, listed for the tests. `ok`.
+
+**G29 Plan catalog.** Default: plans live as constants in code (one source), all `isSample: true`, returned by `GET /plans`. `ok`.
+
+## D. Classifications and decisions (Phase 5)
+
+**G30 Create.** Gap: input limits and what counts. Default: `description` 1 to the frontend `DESCRIPTION_MAX_LENGTH`, each attribute at most 200 characters, `jurisdiction` required (as in the contract, the frontend fills it from the workspace default). 201 `{classificationId, agentRunId}`. Usage counts when the record is created, even if the agent run fails later (a retry does not count again). `ok`. Needs: recon 21.
+
+**G31 State while the agent is still working.** Gap: `suggestedCode`, `confidence` and `candidates` are required, but they do not exist until the run finishes. Options: (a) placeholders: `suggestedCode: ""`, `confidence: 0`, `candidates: []`, `evidence: []`, `status: pending`; (b) make those fields optional (contract and frontend change). Default: (a), then `needs_review` when the run completes. `DECIDE`. Needs: recon 16.
+
+**G32 Does confidence change status?** Gap: `highlightAbove` and `requireReviewBelow` are not tied to anything. Default: they only drive highlighting and flags in the UI. They never change a status. A human always decides (core promise of the product). `ok`.
+
+**G33 Allowed decisions by state.** Gap: which action is allowed from which status. Default: any decision is allowed from `needs_review`, `pending`, `approved` and `rejected` (this matches the mock and allows changing your mind), always with one audit entry. Exception: while the run is still working there is nothing to decide, so 409 `invalid_state`. `ok`.
+
+**G34 Override reason.** Gap: two rules disagree. The decision table says override needs a non-empty reason always. The business rules say it is needed "when `requireOverrideReason`". Default: reason is required when the workspace's `requireOverrideReason` is true (default true), optional otherwise. `ok`. Needs: recon 13.
+
+**G35 `request_info`.** Gap: `assigneeId` has nowhere to live (`Classification` has no assignee field). Default: `assigneeId` must be an active member of the same workspace (else 422). It is written into the audit entry `detail` ("Information requested from Mina") and not stored as a field. No email is sent. `ok`.
+
+**G36 Second approver.** Gap: the contract only gates `PUT /review-rules` by plan. It never says what a second approver does: no status, no audit action, no endpoint behaviour. Options: (a) define it now (for example, in chapters listed in `secondApproverChapters` an approval needs a different second user, new status `awaiting_second_approval`, new audit action `second_approved`), (b) build only the plan gate now and define the flow later. Default: (b). `DECIDE`. Needs: recon 14.
+
+**G37 Audit trail.** Gap: `actor`, `detail`, who writes system entries. Default: `actor` is the person's display name at the time (a copy, so removing a member does not change history), or `AI agent` for system entries. `detail` is an English sentence built by the server. Entries are never edited or deleted before the record expires. `created` is written at creation, `research_completed` when the run completes, `details_confirmed` when the user answers the agent's question. A bulk approve writes one `approved` entry per item ("Approved in bulk at 90% or higher"). Order is oldest first. `ok`.
+
+**G38 Undo.** Gap: details. Default: undo restores `status`, `finalCode`, `overridden` and `path`, writes an `undone` entry, and clears the one-step history so a second undo is 409 `nothing_to_undo`. Any reviewer or admin may undo, even if another person made the last decision. `ok`.
+
+**G39 Delete.** Gap: response and side effects. Default: 204, hard delete, the audit trail goes with it. Usage never goes down (contract). A deleted row in a batch disappears from the items list. The batch `total` does not change. `ok`.
+
+**G40 List item shape.** Gap: does `GET /classifications` return full objects with candidates, evidence and audit trail, or a lighter one? Default: the same `Classification` schema but a summary: `candidates`, `evidence` and `auditTrail` are empty arrays and `path` is omitted, unless the frontend list schema says otherwise. `DECIDE` only if the frontend uses a separate summary schema. Needs: recon 8.
+
+**G41 Code validation.** Gap: only length is defined. Default until Phase 7: digits and length per destination, 422 `validation_error` with `path: "code"`. After Phase 7, a code that is not in the destination's tariff for a destination with real data is also 422 (issue message "Unknown code for this destination"). Sample destinations keep length-only validation. `ok`.
+
+**G42 Sample flags.** Gap: when exactly `isSample` is true. Default: for a destination without a verified data source, every evidence item, the national path level and `model` are `isSample: true`. `model.isSample` stays true until a real model version is connected. `ok`.
+
+## E. Agent runs (Phase 8)
+
+**G43 Failure.** Gap: a run has no failed or timed-out state. The AI service can be asleep, slow or down. Default: add step state `failed`, an optional `error: { code, message }` on `AgentRun`, and `POST /agent-runs/:id/retry` (200 `AgentRun`, does not use quota again). While failed, the classification stays `pending`. `DECIDE` (contract and frontend change). Needs: recon 15.
+
+**G44 Polling.** Gap: the mock advances one step per poll. The real run advances on its own. Default: `GET /agent-runs/:id` is a pure read, `Cache-Control: no-store`. The client polls every 1 to 2 seconds and stops when all steps are `done`, a question is open, or the run failed. `ok`.
+
+**G45 Steps.** Gap: step names. Default: a fixed ordered list with stable slug ids, for example `read_description`, `search_tariff`, `compare_candidates`, `check_rulings`, `rank_results`. Titles and details are English text from the server. `ok`. Needs: step titles in the fixtures (recon 15).
+
+**G46 Question and answer.** Gap: the contract says "409/422" for a bad answer. Default: no open question: 409 `no_open_question`. `optionIndex` out of range or not an integer: 422 `validation_error`. At most one question per run. A question appears only when `requireClarifyingQuestion` is true and the agent is unsure. `ok`.
+
+**G47 Run lifetime.** Default: a run is readable as long as its classification exists and has not expired. Then 404. `ok`.
+
+## F. Batches (Phase 6)
+
+**G48 Upload request.** Gap: multipart fields. Default: `file` (the CSV), `mapping` (JSON text), `jurisdiction`. `mapping` maps our fields to CSV header names: `{ "description": "Product", "material": "Material", "intendedUse": "Use", "origin": "Origin" }` (only `description` is required). `ok`. Needs: recon 17.
+
+**G49 CSV rules.** Gap: format. Default: UTF-8 (BOM allowed), comma or semicolon delimiter detected from the header line, header row required, quoted fields allowed, maximum file size 1 MB. Row count means data rows after the header, ignoring completely blank lines. `ok`.
+
+**G50 Bad rows.** Gap: what happens when a row has no description or is too long. Options: (a) reject the whole file with 422 `invalid_csv` and `details: { issues: [ { row: 7, message: "Description is empty" } ] }` (first 20 problems), nothing created, no usage used; (b) skip bad rows and report them. Default: (a). `DECIDE`.
+
+**G51 Order of checks.** Gap: parsing must happen before row limits. Default order: file type and size (415, 413), plan feature (403 `feature`), upload count (403 `batch_uploads`), parse (422 `invalid_csv`), row count (403 `batch_rows`), classification quota (403 `classifications`). On success 201 `Batch`. `ok`.
+
+**G52 Batch status and failures.** Gap: `Batch` has `total` and `classified` only. A row whose run failed would block `complete` forever. `throttled` is not defined. Default: `throttled` means waiting because the AI service or free-tier rate limit is slowing us down. Add `failed: number` to `Batch` and `complete` means `classified + failed = total`. Failed rows can be retried (G43). `DECIDE` (contract and frontend change).
+
+**G53 Latest batch for Home.** Gap: Home shows a batch summary but the contract has no way to list batches. Default: add `GET /batches` (paged list, newest first). Needs: how Home gets it today (recon 17). `DECIDE` only if the answer is a new endpoint.
+
+**G54 Pause and resume.** Default: return the updated `Batch`. Pausing a paused batch or resuming a running one returns 200 unchanged. On a `complete` batch: 409 `invalid_state`. `ok`.
+
+**G55 Bulk approve.** Gap: which rows, and the response. Default: body `{minConfidence}` (0 to 100). It approves rows with status `needs_review` and confidence at or above the number, using the suggested code, one audit entry each. Rows in second-approver chapters are skipped once G36 exists. Response 200 `{ approved: number, skipped: number }`. Roles: reviewer and admin. `ok`.
+
+**G56 Batch lifetime.** Default: any member of the workspace can view it. A batch record lives until its last item has expired. `ok`.
+
+## G. Members, rules, export, evaluation
+
+**G57 Members list.** Gap: envelope. Default: the standard list envelope, invited members included, sorted by name. `lastActiveAt` updates on the member's authenticated requests, at most once every 5 minutes. `ok`. Needs: recon 11.
+
+**G58 Invite.** Gap: body and responses. Default: body `{ email, role }`, email trimmed and lowercased, role required. A new invite: 201 `Member` with `status: "invited"`. An existing email: 200 with the member unchanged (as the contract says). See G20 for tokens. `ok`.
+
+**G59 Update and remove.** Default: `PATCH /members/:id {role}` returns `Member`, `DELETE` returns 204. Admin only. Errors: 409 `cannot_modify_self`, 409 `last_admin`. A removed member's sessions stop working at once. Their classifications stay. `ok`.
+
+**G60 Review rules.** Gap: ranges and verb. Default: admin only. `PUT` replaces all fields (all required). `highlightAbove` and `requireReviewBelow` are numbers from 0 to 100 and `requireReviewBelow <= highlightAbove`. `secondApproverChapters` are unique 2-digit strings `"01"` to `"97"`. Defaults for a new workspace: `highlightAbove 90`, `requireReviewBelow 60`, `requireClarifyingQuestion true`, `requireOverrideReason true`, `secondApproverChapters []`. `ok` for the shape. `DECIDE` only if the frontend already has other defaults. Needs: recon 19.
+
+**G61 CSV export.** Gap: nearly everything. Default: one row per classification that is not expired, with the same filters as the list endpoint. Columns in order: `id, createdAt, updatedAt, description, material, intendedUse, origin, destination, suggestedCode, finalCode, overridden, confidence, status, createdBy`. UTF-8 with BOM (Excel), comma, CRLF line ends, quotes per RFC 4180. Cells that start with `=`, `+`, `-` or `@` get a leading `'` (stops spreadsheet formula injection). `Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="hs-copilot-classifications-YYYY-MM-DD.csv"`. Maximum 10,000 rows. `ok`. Needs: the columns the mock returns (recon 18).
+
+**G62 Evaluation summary.** Default: public (no session), because Landing and Methodology are public pages. The data is a fixed seed file, `isSample: true`. `ok`.
+
+## H. Keeping both repos in step
+
+**G63 Contract copies.** Gap: one truth or two (decision 8). Default: both repos keep an identical `docs/api-contract.md`. A line at the top says `Contract version: N` and goes up with every change. Rule: a contract change is made in the same week in both repos. The frontend zod schemas are copied into a backend test folder and used by contract tests. `ok`.
+
+**G64 Frontend changes this phase may cause.** Track these so nothing drifts: error codes (G03), reset confirm (G16), invite token and accept page (G20), in-progress classification shape (G31), agent run `failed` and retry (G43), batch `failed` count and `GET /batches` (G52, G53), `/me` shape (G18), `credentials: "include"` and real sign-in (G13). The frontend chat does these after the backend works, except contract-level changes, which are made first.
+
+---
+
+## Frontend recon prompt
+
+Run this in Claude Code inside the frontend repo (`HS-Copilot`), started from that folder. It only reads. Paste the full answer back here.
+
+```text
+Read-only task. Do not create, edit or delete any file. Do not run any git command. Never read .env files.
+
+Goal: collect facts the backend needs. For each item give the file path and line, and quote values exactly. If something does not exist, write "not found".
+
+1. Query params: every param the code can send to GET /classifications and GET /batches/:id/items (search, status, confidenceBand, page, pageSize, sort, expiring) with the exact allowed values (the union types), the default page size and any maximum.
+2. Sort: every sort value used in the UI and in the mock handlers.
+3. confidenceBand: the band names and the confidence thresholds used to compute them.
+4. Confidence scale: is confidence 0 to 100 or 0 to 1? Show the zod schema and one fixture value.
+5. HS code format: how codes are displayed (dots or not), one suggestedCode from the mock, and the zod rule for codes.
+6. IDs: example ids in fixtures and any id regex in zod.
+7. Dates: example timestamps in fixtures, and any formatting that assumes a format.
+8. The zod schema used for items in GET /classifications. Does it require candidates, evidence and auditTrail?
+9. Error handling: every API error code the UI branches on (search for error.code, ApiError, code ===) and how validation_error details are shown to the user.
+10. Auth: sign-in, sign-up and reset flows. Fields, what happens after success, any text about email, verification or reset links. The zod schema for /me. Is there any page to accept an invite or finish a reset?
+11. Members: the response shape the members hook parses (envelope or array), the invite form fields, the role labels.
+12. Roles: which actions the UI hides or disables per role (admin, reviewer, analyst). List them per role.
+13. Decisions: the payload the UI sends for approve, reject, override, request_info and undo, and the zod rules. Where does the override reason depend on requireOverrideReason?
+14. Second approver: any UI beyond the review rules form that mentions it (status, badge, text).
+15. Agent run: the step titles and count in the fixtures, any handling of a failed or timed-out run, the polling interval, and when polling stops.
+16. What the classification detail page shows while the run is still active, and which fields it reads from the classification at that time.
+17. Batch: the upload form fields, the mapping object shape, any CSV size or row limits in the UI, how bad rows are shown, and which hook or endpoint Home uses for the latest batch.
+18. Export: what the Library export button calls (with which params), the CSV columns the mock returns, and the file name.
+19. Review rules: the zod constraints (ranges, chapter format) and the default values.
+20. Workspace: name constraints and default values.
+21. DESCRIPTION_MAX_LENGTH and every other length limit in the zod schemas.
+22. Endpoints in docs/api-contract.md that no hook calls, and hooks that call a path that is not in the contract.
+
+Answer as a numbered list that matches these items. Never use the long dash anywhere; use a plain hyphen.
+```
