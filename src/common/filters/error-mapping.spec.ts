@@ -1,0 +1,71 @@
+import { BadRequestException, HttpException, NotFoundException } from "@nestjs/common";
+import { AppError, ValidationFailedError } from "../errors/app-error.js";
+import { mapException } from "./error-mapping.js";
+
+describe("mapException", () => {
+  it("maps an AppError with its own status, code and details", () => {
+    const mapped = mapException(new AppError(409, "last_admin", "Cannot remove", { a: 1 }));
+    expect(mapped).toEqual({
+      status: 409,
+      body: { error: { code: "last_admin", message: "Cannot remove", details: { a: 1 } } },
+      isUnexpected: false,
+    });
+  });
+
+  it("omits details when there are none", () => {
+    const mapped = mapException(new AppError(409, "conflict", "Conflict"));
+    expect(mapped.body.error).not.toHaveProperty("details");
+  });
+
+  it("maps a ValidationFailedError to 422 with issues", () => {
+    const mapped = mapException(new ValidationFailedError([{ path: "name", message: "Bad" }]));
+    expect(mapped.status).toBe(422);
+    expect(mapped.body.error.code).toBe("validation_error");
+    expect(mapped.body.error.details).toEqual({ issues: [{ path: "name", message: "Bad" }] });
+  });
+
+  it("maps NotFoundException to 404 not_found and ignores its message", () => {
+    const mapped = mapException(new NotFoundException("Cannot GET /secret/path"));
+    expect(mapped.status).toBe(404);
+    expect(mapped.body).toEqual({ error: { code: "not_found", message: "Resource not found" } });
+  });
+
+  it("maps a 400 caused by a SyntaxError to malformed JSON", () => {
+    const mapped = mapException(
+      new BadRequestException("Unexpected token", { cause: new SyntaxError("x") }),
+    );
+    expect(mapped.status).toBe(400);
+    expect(mapped.body.error).toEqual({ code: "bad_request", message: "Malformed JSON body" });
+  });
+
+  it("maps a 413 to payload_too_large", () => {
+    const mapped = mapException(new HttpException("too big", 413));
+    expect(mapped.status).toBe(413);
+    expect(mapped.body.error.code).toBe("payload_too_large");
+  });
+
+  it("maps an unlisted 4xx status to bad_request and keeps the status", () => {
+    const mapped = mapException(new HttpException("nope", 418));
+    expect(mapped.status).toBe(418);
+    expect(mapped.body.error.code).toBe("bad_request");
+  });
+
+  it("maps a 5xx HttpException to a generic 500", () => {
+    const mapped = mapException(new HttpException("db password is x", 502));
+    expect(mapped.status).toBe(500);
+    expect(mapped.body.error).toEqual({ code: "internal_error", message: "Something went wrong" });
+    expect(mapped.isUnexpected).toBe(true);
+  });
+
+  it("maps an unknown Error to a generic 500 with no internal text", () => {
+    const mapped = mapException(new Error("secret detail at C:\\app\\file.ts"));
+    expect(mapped.status).toBe(500);
+    expect(JSON.stringify(mapped.body)).not.toContain("secret");
+    expect(mapped.isUnexpected).toBe(true);
+  });
+
+  it("maps a thrown non-error value to a generic 500", () => {
+    expect(mapException("boom").status).toBe(500);
+    expect(mapException(undefined).status).toBe(500);
+  });
+});
