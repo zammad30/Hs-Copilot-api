@@ -38,8 +38,9 @@ Grows phase by phase. Do not create folders before a task needs them.
 src/
   main.ts                 bootstrap: global prefix /api/v1, CORS, filter, shutdown hooks
   app.module.ts           root module, imports feature modules
-  app.setup.ts            configureApp(app, options): prefix, parsers, CORS, filter, pipe (used by main.ts and tests)
-  config/                 env schema, typed config, validation at startup, CORS origin parsing
+  app.factory.ts          createApp(config): the one way to build the app (main.ts and e2e tests both use it)
+  app.setup.ts            configureApp(app, config): prefix, parsers, CORS, filter, pipe (called by createApp)
+  config/                 env schema, loadEnv, frozen AppConfig, APP_CONFIG provider (AppConfigModule), CORS origin parsing
   common/
     errors/               AppError and typed errors with a stable code
     filters/              global exception filter (contract error shape)
