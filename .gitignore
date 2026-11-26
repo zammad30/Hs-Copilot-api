@@ -1,1 +1,8 @@
 node_modules
+dist
+*.tsbuildinfo
+coverage
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
