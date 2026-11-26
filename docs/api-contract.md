@@ -1,6 +1,6 @@
 # API contract
 
-Contract version: 1 (2026-11-26). This file is identical in the API repo and the frontend repo. Every change raises the number and is made in both repos in the same week.
+Contract version: 2 (2026-11-26). This file is identical in the API repo and the frontend repo. Every change raises the number and is made in both repos in the same week.
 
 Base path `/api/v1`. The NestJS/FastAPI backend implements this. When it changes: update this file first, then zod schemas in `entities/*/model`, then MSW handlers. Errors: `{ "error": { "code": string, "message": string, "details"?: unknown } }`. Lists: `{ "items": T[], "total": number, "page": number, "pageSize": number }`.
 
@@ -39,7 +39,8 @@ Later, not built and not part of version 1: `GET /batches` (list of batches; Hom
 - Timestamps are ISO 8601 UTC with milliseconds and `Z`, for example `2026-11-26T11:24:25.995Z`.
 - `confidence` is a number from 0 to 100 with at most 1 decimal. It is the same scale for candidates and for review rule thresholds.
 - HS codes are accepted with or without dots, spaces or hyphens (separators are ignored). The API always returns the dotted form: the first 4 digits, a dot, the next 2 digits, a dot, then the rest. Examples: `8518.30.0000` (10 digits), `8518.30.00` (EU, 8 digits), `8518.30.000000` (Turkey, 12 digits). Path levels: chapter `85`, heading `8518`, subheading `8518.30`, national the full code. Codes are stored as digits only, and clients compare the returned strings as they are.
-- Request bodies are JSON (`Content-Type: application/json`), at most 100 KB. The CSV upload has its own limit (see Batches and CSV). Malformed JSON gives 400 `bad_request`.
+- Request bodies are JSON (`Content-Type: application/json`), at most 100 KB. The CSV upload has its own limit (see Batches and CSV). A body over the limit gives 413 `payload_too_large`. Malformed JSON gives 400 `bad_request`.
+- A `POST`, `PUT` or `PATCH` request that has a body must use `Content-Type: application/json`, except the CSV upload, which uses `multipart/form-data`. Any other content type gives 400 `bad_request`.
 - A JSON body or multipart text field with an unknown field gives 422 `validation_error` (issue message `Unknown field`). Unknown query parameters are ignored.
 - Every response has `X-Request-Id`. Responses for signed-in users have `Cache-Control: no-store`. `GET /plans` and `GET /evaluation/summary` have `Cache-Control: public, max-age=300`.
 - CORS allows only the configured frontend origins, with credentials, for `GET POST PUT PATCH DELETE`.
@@ -67,7 +68,7 @@ All errors use `{ "error": { "code", "message", "details"? } }`. Codes are stabl
 | `email_taken`            | 409    | Sign-up or accept-invite with an existing email                                                                                   |
 | `last_admin`             | 409    | Removing or demoting the last admin                                                                                               |
 | `cannot_modify_self`     | 409    | Removing or demoting yourself                                                                                                     |
-| `file_too_large`         | 413    | Upload over 5 MB                                                                                                                  |
+| `payload_too_large`      | 413    | JSON body over 100 KB or upload over 5 MB                                                                                         |
 | `unsupported_media_type` | 415    | Upload is not a CSV                                                                                                               |
 | `validation_error`       | 422    | Bad input                                                                                                                         |
 | `invalid_csv`            | 422    | CSV cannot be used                                                                                                                |

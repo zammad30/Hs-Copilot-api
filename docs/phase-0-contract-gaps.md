@@ -103,7 +103,7 @@ Accept all defaults except the 10 `DECIDE` items below. Everything else is a sta
 | `email_taken`            | 409    | Sign-up with an existing email                                                                |
 | `last_admin`             | 409    | Remove or demote the last admin                                                               |
 | `cannot_modify_self`     | 409    | Remove or demote yourself                                                                     |
-| `file_too_large`         | 413    | Upload over the size limit                                                                    |
+| `payload_too_large`      | 413    | JSON body or upload over the size limit                                                       |
 | `unsupported_media_type` | 415    | Upload is not a CSV                                                                           |
 | `validation_error`       | 422    | Bad input (details in G04)                                                                    |
 | `invalid_csv`            | 422    | CSV cannot be used (details in G50)                                                           |
