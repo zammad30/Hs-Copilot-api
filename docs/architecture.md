@@ -38,14 +38,16 @@ Grows phase by phase. Do not create folders before a task needs them.
 src/
   main.ts                 bootstrap: global prefix /api/v1, CORS, filter, shutdown hooks
   app.module.ts           root module, imports feature modules
-  config/                 env schema, typed config, validation at startup
+  app.setup.ts            configureApp(app, options): prefix, parsers, CORS, filter, pipe (used by main.ts and tests)
+  config/                 env schema, typed config, validation at startup, CORS origin parsing
   common/
+    errors/               AppError and typed errors with a stable code
     filters/              global exception filter (contract error shape)
     guards/               auth guard, roles guard
-    pipes/                schema validation pipe
-    interceptors/         request id, logging
+    pipes/                schema validation pipe, strictObject helper, issue mapping
+    interceptors/         logging
     decorators/           @Public, @Roles, @CurrentUser
-    http/                 pagination helpers, list response builder
+    http/                 middleware (request id, no-store, JSON content type), pagination helpers, list response builder
   database/               Phase 2: connection, migrations, repositories base
   modules/
     health/               GET /health

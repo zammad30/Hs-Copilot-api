@@ -26,6 +26,8 @@ Two parts: what is decided (with the reason), and what is still open. Claude mus
 | 2026-11-26 | `/health` pings the database from Phase 2 and returns 503 if it is down                                                                                                                                                                                                                    | The waking screen must not vanish while the free database still sleeps                                                                                                    |
 | 2026-11-26 | Password reset is demo mode: always `{ok:true}`, no email, no confirm endpoint                                                                                                                                                                                                             | No email provider on a free tier                                                                                                                                          |
 | 2026-11-26 | Invites use a single-use token link and `POST /auth/accept-invite`. The token is returned once as `Member.inviteToken`                                                                                                                                                                     | Matching on email alone would let anyone who knows an address join                                                                                                        |
+| 2026-11-26 | Validation: zod ^4 (v4 syntax) through Nest 12's `StandardSchemaValidationPipe`. Unknown fields use the `strictObject` helper in `src/common/pipes` | Built into Nest, no adapter or class-validator. Same syntax as the frontend |
+| 2026-11-26 | Error code `file_too_large` renamed to `payload_too_large` (413, JSON body over 100 KB or upload over 5 MB). Non-JSON content type on a body request gives 400 `bad_request` (contract version 2) | One code for both limits. The wrong content type would otherwise end as a confusing 422 |
 | 2026-11-26 | Role matrix: analyst creates only, reviewer and admin decide and delete, admin only for members, rules and workspace                                                                                                                                                                       | Enforced on the server. The UI follows later                                                                                                                              |
 | 2026-11-26 | Placeholders (`suggestedCode ""`, `confidence 0`, empty arrays, `status pending`) while an agent run works, plus optional `Classification.agentRunId`                                                                                                                                      | Keeps the required fields and the frontend schema unchanged                                                                                                               |
 | 2026-11-26 | Second approver: plan gate only, flow later                                                                                                                                                                                                                                                | Not defined yet, nothing depends on it                                                                                                                                    |
@@ -47,10 +49,9 @@ Notes are facts checked in Nov 2026 and my current lean. They are not decisions.
 - Prisma 7 is the stable line, Prisma 8 is a release candidate. Prisma needs a driver adapter and a generated client folder.
 - Free web host and free database both sleep. Plan for slow first requests.
 
-### 2. Validation and reuse of the frontend zod schemas (Phase 1 or 3)
+### 2. Validation and reuse of the frontend zod schemas
 
-- Options: copy the frontend zod schemas, a zod adapter for Nest, Nest 12's built-in Standard Schema validation (zod 4 supports that standard), or class-validator.
-- Lean: zod 4 with the same syntax as the frontend. Verify the Nest 12 Standard Schema support before choosing.
+- Closed. zod ^4 through Nest 12's built-in `StandardSchemaValidationPipe`. See Decided.
 
 ### 3. Auth (Phase 3)
 
