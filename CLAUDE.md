@@ -19,7 +19,8 @@ The frontend parses every response with zod. Any mismatch with the contract show
 
 - Node 22.22.3 (see `.nvmrc`), npm. NestJS 12 with the Express adapter. ESM only (`"type": "module"`).
 - TypeScript strict. Tests: Vitest + supertest. Lint: oxlint (type-aware). Format: Prettier.
-- NOT decided yet. Do not add, assume or stub any of these: database and ORM, validation library, auth and session approach, password hashing, rate limiting, CSV parser, queue or background jobs, email. See docs/decisions.md. When a task needs one, stop and propose options with pros, cons and a recommendation.
+- Database: Postgres on Neon, Drizzle ORM with node-postgres (`pg`) and drizzle-kit, exact versions pinned. Validation: zod through Nest's `StandardSchemaValidationPipe`. See docs/decisions.md.
+- NOT decided yet. Do not add, assume or stub any of these: auth transport and session details (cookie, SameSite, CSRF), password hashing, rate limiting, CSV parser, queue or background jobs, email. See docs/decisions.md. When a task needs one, stop and propose options with pros, cons and a recommendation.
 - No new dependency without my explicit approval. Ask first with: the package, the reason, the smallest alternative, and whether it is maintained. Changing the version of an existing dependency also needs approval.
 - Nest 12 is newer than your training data. For any Nest API you are not sure about, read docs.nestjs.com/llms.txt and the linked page before writing code.
 
@@ -27,11 +28,12 @@ The frontend parses every response with zod. Any mismatch with the contract show
 
 Details and folder layout: docs/architecture.md.
 
-- One folder per feature under `src/modules/<name>`: `<name>.module.ts`, `<name>.controller.ts`, `<name>.service.ts`, `<name>.schemas.ts` (request and response schemas), tests beside the code.
+- One folder per feature under `src/modules/<name>`: `<name>.module.ts`, `<name>.controller.ts`, `<name>.service.ts`, `<name>.schemas.ts` (request and response schemas), `<name>.repository.ts` (when the feature stores data), tests beside the code.
 - Controllers are thin. They read the request, call one service method, return the result. No business rules, no database access, no authorization logic inside a controller.
-- Services hold the business rules. Anything that decides "is this allowed" or "what is the new state" lives in a service, as plain testable functions where possible.
+- Services hold the business rules. Anything that decides "is this allowed" or "what is the new state" lives in a service, as plain testable functions where possible. Services call repositories and never touch the database.
+- Repositories (`<name>.repository.ts`) are the only code that touches the database. Every method that reads or writes workspace data takes `workspaceId` as a required parameter, so a query without it does not compile. A repository queries only tables its own module owns, plus read-only joins on tables owned by a lower module. Table definitions live in `src/database/schema`. Services and controllers never import the database handle or the schema.
 - Cross-cutting code lives in `src/common` (filters, guards, pipes, interceptors, decorators). Config lives in `src/config`.
-- A module may use another module only through its exported providers, imported via the module's `imports` array. No deep imports into another module's files. No circular module imports. Never use `forwardRef`; fix the design instead.
+- A module may use another module only through its exported providers, imported via the module's `imports` array. No deep imports into another module's files. No circular module imports. Never use `forwardRef`; fix the design instead. The only exceptions are `AppConfigModule` and `DatabaseModule`. They are global infrastructure modules, so their providers (`APP_CONFIG` and the database handle) can be injected without an import. No other module may be global.
 - Create modules and folders only when the current task needs them. Do not pre-create empty modules.
 
 ## 4. API rules
@@ -48,8 +50,9 @@ Details and folder layout: docs/architecture.md.
 ## 5. Security rules
 
 - Authorization is enforced on the server, always. The frontend only hides buttons. Every route needs an explicit guard or an explicit `public` marker. Roles: `admin`, `reviewer`, `analyst`.
-- Tenant isolation: every query for workspace data filters by the `workspaceId` of the session. Never take `workspaceId` or `userId` from the request body or query.
+- Tenant isolation: every query for workspace data filters by the `workspaceId` of the session. Never take `workspaceId` or `userId` from the request body or query. Enforced twice: repositories require `workspaceId` in the method signature, and the database has `workspace_id NOT NULL` with composite foreign keys, so a row cannot point at another workspace's row.
 - Secrets only come from environment variables, validated at startup. Never hard-code, log or return a secret, token, password or hash. `.env` is never read, never committed. `.env.example` lists names only.
+- Environment variables are read only in `src/main.ts` and `src/config`. The tooling entry points and the test harness named in docs/architecture.md call helpers from `src/config`. Everything else gets values from `APP_CONFIG`.
 - Plan limits are checked before anything is created, and usage counters change in the same transaction as the creation.
 - Do not log personal data or full request bodies.
 
@@ -64,7 +67,7 @@ Details and folder layout: docs/architecture.md.
 
 ## 7. Naming
 
-- Files and folders: `kebab-case` with a role suffix: `members.controller.ts`, `members.service.ts`, `members.module.ts`, `members.schemas.ts`, `members.service.spec.ts`. E2E tests: `test/<name>.e2e-spec.ts`.
+- Files and folders: `kebab-case` with a role suffix: `members.controller.ts`, `members.service.ts`, `members.module.ts`, `members.schemas.ts`, `members.repository.ts`, `members.service.spec.ts`. Table files: `src/database/schema/<name>.table.ts`. E2E tests: `test/<name>.e2e-spec.ts`.
 - Classes `PascalCase`, functions and variables `camelCase`, constants `SCREAMING_SNAKE_CASE`, types `PascalCase`. Booleans start with `is`, `has`, `can` or `should`.
 - Error codes and action codes: `snake_case`.
 - JSON field names match the contract exactly (`camelCase`).

@@ -9,7 +9,7 @@ Browser (React on Vercel)
    |  HTTPS, JSON, cookies          [contract: docs/api-contract.md]
    v
 NestJS API (this repo, free web host)
-   |-- database (Phase 2, chosen in docs/decisions.md)
+   |-- Postgres on Neon (Drizzle ORM, node-postgres), see section 10
    |-- AI service (FastAPI, separate repo, Phase 8, service-to-service secret)
 ```
 
@@ -17,18 +17,18 @@ The frontend never talks to the database or the AI service directly.
 
 ## 2. Request flow (what happens to one request)
 
-| Step | Nest part | Job |
-|---|---|---|
-| 1 | Middleware | Request id, size limits, cookies |
-| 2 | Guard | Is the user signed in? Does the role allow this route? |
-| 3 | Interceptor (before) | Logging, timing |
-| 4 | Pipe | Validate and convert body, query, params with a schema |
-| 5 | Controller | Hand the clean input to the service |
-| 6 | Service | Business rules, plan limits, state transitions, database calls |
-| 7 | Interceptor (after) | Shape the response if needed |
-| 8 | Exception filter | If anything threw, turn it into `{ error: { code, message, details? } }` |
+| Step | Nest part            | Job                                                                         |
+| ---- | -------------------- | --------------------------------------------------------------------------- |
+| 1    | Middleware           | Request id, size limits, cookies                                            |
+| 2    | Guard                | Is the user signed in? Does the role allow this route?                      |
+| 3    | Interceptor (before) | Logging, timing                                                             |
+| 4    | Pipe                 | Validate and convert body, query, params with a schema                      |
+| 5    | Controller           | Hand the clean input to the service                                         |
+| 6    | Service              | Business rules, plan limits, state transitions. Calls repositories for data |
+| 7    | Interceptor (after)  | Shape the response if needed                                                |
+| 8    | Exception filter     | If anything threw, turn it into `{ error: { code, message, details? } }`    |
 
-Rule of thumb: guards say yes or no, pipes clean input, services decide, the filter reports errors. Nothing else.
+Rule of thumb: guards say yes or no, pipes clean input, services decide, repositories talk to the database, the filter reports errors. Nothing else.
 
 ## 3. Folder layout
 
@@ -40,16 +40,18 @@ src/
   app.module.ts           root module, imports feature modules
   app.factory.ts          createApp(config): the one way to build the app (main.ts and e2e tests both use it)
   app.setup.ts            configureApp(app, config): prefix, parsers, CORS, filter, pipe (called by createApp)
-  config/                 env schema, loadEnv, frozen AppConfig, APP_CONFIG provider (AppConfigModule), CORS origin parsing
+  config/                 env schema, loadEnv, frozen AppConfig with a database slice, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
   common/
     errors/               AppError and typed errors with a stable code
+    ids/                  IdGenerator provider (crypto.randomUUID)
     filters/              global exception filter (contract error shape)
     guards/               auth guard, roles guard
     pipes/                schema validation pipe, strictObject helper, issue mapping
     interceptors/         logging
     decorators/           @Public, @Roles, @CurrentUser
     http/                 middleware (request id, no-store, JSON content type), pagination helpers, list response builder
-  database/               Phase 2: connection, migrations, repositories base
+  database/               Phase 2: DatabaseModule.forRoot(config.database) (global), pool and handle provider
+    schema/               Drizzle table definitions, one file per table: <name>.table.ts
   modules/
     health/               GET /health
     plans/                GET /plans
@@ -64,20 +66,25 @@ src/
     export/               CSV export
     evaluation/           GET /evaluation/summary
     tariff/               Phase 7: tariff data, code validation, path lookup
-test/                     e2e tests (supertest) and contract tests
-scripts/                  repo tools (check-rules, seed later)
+test/                     e2e tests (supertest) and contract tests, test database harness (Phase 2)
+scripts/                  repo tools (check-rules, migrate script, seed from Phase 3)
+drizzle/                  SQL migration files from drizzle-kit and hand-written SQL migrations (Phase 2)
 docs/                     this folder
 ```
 
+A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts` when the feature stores data.
+
 ## 4. Module rules
 
-1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files.
+1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files. The only exceptions: a repository may do read-only joins on tables owned by a lower module (for example the members list reads `users.name`), and it never writes another module's table.
 2. Allowed direction of dependencies (top may use bottom):
    `classifications, batches, export` -> `workspaces (plan, limits, usage)`, `review-rules`, `members` -> `auth` -> `common`, `config`, `database`.
    `agent-runs` is used by `classifications` and `batches`. `tariff` is used by `classifications`.
 3. If two modules need the same logic, move it down (a shared provider in a lower module or `common`), never sideways.
-4. Controllers: parse, call, return. Services: decide. Repositories (Phase 2): talk to the database only.
+4. Controllers: parse, call, return. Services: decide. Repositories: talk to the database only. Services and controllers never import the database handle or the schema.
 5. Every module has a test file for its service rules and an e2e file for its routes.
+6. `AppConfigModule` and `DatabaseModule` are the only global modules. They sit at the bottom of the dependency order, so their providers (`APP_CONFIG`, the database handle) are injected without an import. No other module is global.
+7. Table ownership: `users` and `sessions` belong to `auth`, `members` to `members`, `workspaces` and `usage_counters` to `workspaces`, `review_rules` to `review-rules`. Table definitions live in `src/database/schema` so a foreign key does not need a deep import between modules.
 
 ## 5. Contract flow
 
@@ -90,6 +97,7 @@ docs/                     this folder
 
 - One workspace per signed-in session. The session gives `userId`, `workspaceId` and `role`.
 - Every read and write on workspace data is filtered by that `workspaceId`. A record from another workspace is a 404.
+- Enforced twice: every repository method takes `workspaceId` as a required parameter, and the database has `workspace_id NOT NULL` with composite foreign keys, so a row cannot point at another workspace's row.
 - Role checks happen in guards and in services for rules that depend on the data (for example "cannot remove the last admin").
 
 ## 7. Errors
@@ -104,7 +112,8 @@ docs/                     this folder
 - The disk is not kept between restarts. Never store uploads, sessions or state in files.
 - The process can restart at any time. Run state, batch progress and usage counters live in the database, never in memory only.
 - No Redis and no queue service. Background work uses database-backed state and is resumed on demand (decisions 4 and 5).
-- The free database may also scale to zero. The first query after idle can be slower. Keep connection handling tolerant (retry once, short timeouts).
+- The free database may also scale to zero. The first query after idle can be slower. Keep connection handling tolerant (retry once, a longer first-connection timeout, a small pool). How long a wake-up takes: check the provider console.
+- Neon pooled URL for the app, direct URL for migrations only. Never session-level advisory locks (the pooler is in transaction mode) and never the Neon HTTP driver (no interactive transactions). Row locks inside a transaction are fine.
 
 ## 9. ESM notes (Nest 12 default)
 
@@ -113,6 +122,19 @@ docs/                     this folder
 - `start:prod` runs `node dist/main`.
 - Vitest runs the tests. Use `vi.fn()` and `vi.spyOn()`.
 
-## 10. Decisions log
+## 10. Database
+
+- **Stack:** Postgres on Neon (Postgres 18, confirm in 2e), Drizzle ORM, node-postgres (`pg`), drizzle-kit. Exact versions are pinned and recorded in docs/decisions.md.
+- **Config:** `DATABASE_URL` is the pooled URL. It is part of `AppConfig.database` and reaches `DatabaseModule.forRoot(config.database)` from `createApp(config)`. The direct URL is not in `AppConfig`. Only the migration tooling uses it, read through a helper in `src/config` (if drizzle-kit cannot load that helper, `drizzle.config.ts` reads the single variable itself, with a comment). The test harness reads `TEST_DATABASE_URL` the same way.
+- **Migrations:** SQL files in `drizzle/`, generated by drizzle-kit. Triggers and extra constraints are hand-written SQL migrations. They run with an explicit `npm run db:migrate`, never at app start.
+- **IDs:** UUID v4 made in the app by the `IdGenerator` provider. The database also has `DEFAULT gen_random_uuid()` as a safety net.
+- **Tenancy:** repositories are the only code that touches the database. Every method requires `workspaceId` in its type. Tables for workspace data have `workspace_id NOT NULL` and composite foreign keys.
+- **Rules kept in the database:** unique email (stored lowercase), a trigger as a safety net for the last admin (the service also locks the workspace row), a CHECK on the one-step undo columns, a counter that never goes down, and CHECKs on ranges and formats. Expiry is not stored: it is computed from `created_at` and the plan's retention, which only the code knows.
+- **Limit check:** one atomic conditional `UPDATE` on the usage row in the same transaction as the creation.
+- **Tokens:** invite and session tokens are random and stored only as SHA-256 hashes.
+- **Test database:** Postgres in Docker, same major version as Neon. `TEST_DATABASE_URL` must point at `localhost` or `127.0.0.1`, otherwise the harness refuses to run. Tests never use Neon. PGlite is not used. `psql` is not installed on the dev machine, so use `docker exec` for it. The compose file and harness come in task 2e.
+- **Phase 2 tables:** `workspaces`, `users`, `members` (with invites), `sessions`, `review_rules`, `usage_counters`. Other tables come with their phase. There is no batch items table: `classifications.batch_id` and `batch_row` do the same job.
+
+## 11. Decisions log
 
 Decisions live in docs/decisions.md with a date and a reason. This file describes the result, that file explains the choices.

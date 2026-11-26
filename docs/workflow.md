@@ -27,18 +27,31 @@ One small task at a time. Never more than one module or one concern per task.
 
 ## Phases
 
-| Phase | Work | Status |
-|---|---|---|
-| 0 | Contract review: close the gaps in docs/api-contract.md | next |
-| 1 | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | in progress |
-| 2 | Database, migrations, seed | |
-| 3 | Auth, sessions, roles, workspaces, members | |
-| 4 | Plans, limits, usage, expiry | |
-| 5 | Classifications, decisions, audit trail, review rules | |
-| 6 | Batches and export | |
-| 7 | Tariff data ingestion, code and path validation | |
-| 8 | Agent runs, FastAPI connection | |
-| 9 | Switch the frontend to the real API, deploy backend, then frontend | |
+| Phase | Work                                                                                               | Status                    |
+| ----- | -------------------------------------------------------------------------------------------------- | ------------------------- |
+| 0     | Contract review: close the gaps in docs/api-contract.md                                            | done (contract version 3) |
+| 1     | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | done                      |
+| 2     | Database, migrations, identity tables                                                              | in progress               |
+| 3     | Auth, sessions, roles, workspaces, members, seed                                                   |                           |
+| 4     | Plans, limits, usage, expiry                                                                       |                           |
+| 5     | Classifications, decisions, audit trail, review rules                                              |                           |
+| 6     | Batches and export                                                                                 |                           |
+| 7     | Tariff data ingestion, code and path validation                                                    |                           |
+| 8     | Agent runs, FastAPI connection                                                                     |                           |
+| 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
+
+### Phase 2 tasks
+
+Each task is planned first, and I approve every new dependency one by one at its task.
+
+| Task | Work                                                                                                                        |
+| ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| 2a   | Docs only: decisions, architecture, CLAUDE.md, contract version 3                                                           |
+| 2b   | Config refactor: `AppConfigModule.forRoot(config)`, global, no env reads outside `src/main.ts` and `src/config`             |
+| 2c   | `DatabaseModule` (global), `database` config slice, `/health` database ping. Dependencies: `drizzle-orm`, `pg`, `@types/pg` |
+| 2d   | Migration tooling in `drizzle/`, `db:generate` and `db:migrate`. Dependency: `drizzle-kit`                                  |
+| 2e   | Docker test database, `TEST_DATABASE_URL` guard, e2e harness                                                                |
+| 2f   | Identity tables migration, `IdGenerator`, database rules and their tests                                                    |
 
 ## Git (I do all of it)
 
