@@ -5,6 +5,7 @@ import { AppModule } from "./app.module.js";
 import { configureApp } from "./app.setup.js";
 import { notFoundFallbackMiddleware } from "./common/http/not-found-fallback.middleware.js";
 import type { AppConfig } from "./config/app-config.js";
+import { AppConfigModule } from "./config/app-config.module.js";
 
 export interface CreateAppOptions {
   extraModules?: Type<unknown>[];
@@ -16,7 +17,10 @@ export async function createApp(
   config: AppConfig,
   options: CreateAppOptions = {},
 ): Promise<NestExpressApplication> {
-  const root: DynamicModule = { module: AppModule, imports: options.extraModules ?? [] };
+  const root: DynamicModule = {
+    module: AppModule,
+    imports: [AppConfigModule.forRoot(config), ...(options.extraModules ?? [])],
+  };
   const app = await NestFactory.create<NestExpressApplication>(root, {
     bodyParser: false,
     abortOnError: false,
