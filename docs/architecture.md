@@ -133,6 +133,8 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 - **Limit check:** one atomic conditional `UPDATE` on the usage row in the same transaction as the creation.
 - **Tokens:** invite and session tokens are random and stored only as SHA-256 hashes.
 - **Test database:** Postgres in Docker, same major version as Neon. `TEST_DATABASE_URL` must point at `localhost` or `127.0.0.1`, otherwise the harness refuses to run. Tests never use Neon. PGlite is not used. `psql` is not installed on the dev machine, so use `docker exec` for it. The compose file and harness come in task 2e.
+- **Health ping:** `GET /health` calls `HealthRepository.ping()` (`select 1`, 3 second limit, one retry inside that limit, requests share one running ping). It is the only repository without `workspaceId`, because it reads no workspace data and no table. A failure or timeout is 503 `service_unavailable` with no driver text.
+- **Database access:** `DatabaseModule.forRoot(config.database)` provides the `DATABASE` token (the Drizzle handle). Only repositories inject it. The pool is internal to the module and is closed in `onApplicationShutdown`. Production `DATABASE_URL` must use `sslmode=verify-full`. Tests replace the module through the `databaseModuleForTests` option of `createApp` until the Docker harness exists (2e).
 - **Phase 2 tables:** `workspaces`, `users`, `members` (with invites), `sessions`, `review_rules`, `usage_counters`. Other tables come with their phase. There is no batch items table: `classifications.batch_id` and `batch_row` do the same job.
 
 ## 11. Decisions log
