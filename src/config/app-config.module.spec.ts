@@ -15,7 +15,12 @@ class ProbeService {
 class ProbeModule {}
 
 describe("AppConfigModule.forRoot", () => {
-  const config = loadEnv({ NODE_ENV: "test", PORT: "4321", CORS_ORIGINS: "https://a.test" });
+  const config = loadEnv({
+    NODE_ENV: "test",
+    PORT: "4321",
+    CORS_ORIGINS: "https://a.test",
+    DATABASE_URL: "postgresql://u:p@localhost:5432/db",
+  });
 
   it("provides the exact config object it was given", async () => {
     const moduleRef = await Test.createTestingModule({
