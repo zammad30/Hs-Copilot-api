@@ -9,7 +9,7 @@ export class HealthController {
 
   @Public()
   @Get()
-  check(): HealthStatus {
+  async check(): Promise<HealthStatus> {
     return this.healthService.check();
   }
 }

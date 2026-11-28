@@ -1,22 +1,28 @@
 import type { Type } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import { Test } from "@nestjs/testing";
-import { AppModule } from "../../src/app.module.js";
-import { configureApp } from "../../src/app.setup.js";
+import { createApp } from "../../src/app.factory.js";
+import { loadEnv } from "../../src/config/load-env.js";
+import { FakeDatabaseModule } from "./fake-database.module.js";
+import type { FakeExecute } from "./fake-database.module.js";
+
+export const TEST_DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 
 export interface TestAppOptions {
   corsOrigins?: readonly string[];
   extraModules?: Type<unknown>[];
+  databaseExecute?: FakeExecute;
 }
 
-// Builds the app the same way main.ts does: bodyParser false plus configureApp.
+// Same factory as main.ts. The config goes through the real env schema too.
+// The database is a fake until the Docker harness exists (task 2e).
 export async function createTestApp(options: TestAppOptions = {}): Promise<NestExpressApplication> {
-  const moduleRef = await Test.createTestingModule({
-    imports: [AppModule, ...(options.extraModules ?? [])],
-  }).compile();
-
-  const app = moduleRef.createNestApplication<NestExpressApplication>({ bodyParser: false });
-  configureApp(app, { corsOrigins: options.corsOrigins ?? [] });
-  await app.init();
-  return app;
+  const config = loadEnv({
+    NODE_ENV: "test",
+    CORS_ORIGINS: (options.corsOrigins ?? []).join(","),
+    DATABASE_URL: TEST_DATABASE_URL,
+  });
+  return createApp(config, {
+    extraModules: options.extraModules,
+    databaseModuleForTests: FakeDatabaseModule.forTest(options.databaseExecute),
+  });
 }
