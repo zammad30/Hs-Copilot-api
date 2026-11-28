@@ -6,9 +6,13 @@ import { configureApp } from "./app.setup.js";
 import { notFoundFallbackMiddleware } from "./common/http/not-found-fallback.middleware.js";
 import type { AppConfig } from "./config/app-config.js";
 import { AppConfigModule } from "./config/app-config.module.js";
+import { DatabaseModule } from "./database/database.module.js";
 
 export interface CreateAppOptions {
   extraModules?: Type<unknown>[];
+  // For tests only: replaces the real DatabaseModule (for example with a fake).
+  // Production code never sets it.
+  databaseModuleForTests?: DynamicModule;
 }
 
 // The one way to build the app. main.ts and the e2e tests both call it, so the
@@ -19,7 +23,11 @@ export async function createApp(
 ): Promise<NestExpressApplication> {
   const root: DynamicModule = {
     module: AppModule,
-    imports: [AppConfigModule.forRoot(config), ...(options.extraModules ?? [])],
+    imports: [
+      AppConfigModule.forRoot(config),
+      options.databaseModuleForTests ?? DatabaseModule.forRoot(config.database),
+      ...(options.extraModules ?? []),
+    ],
   };
   const app = await NestFactory.create<NestExpressApplication>(root, {
     bodyParser: false,
