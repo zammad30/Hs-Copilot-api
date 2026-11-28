@@ -32,5 +32,6 @@ export function loadEnv(raw: NodeJS.ProcessEnv): AppConfig {
     nodeEnv: result.data.nodeEnv,
     port: result.data.port,
     corsOrigins: Object.freeze([...result.data.corsOrigins]),
+    database: Object.freeze({ ...result.data.database }),
   });
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { NODE_ENVS } from "./app-config.js";
 import { parseCorsOrigins } from "./cors.js";
+import { hasVerifyFull, isPostgresUrl } from "./database-url.js";
 
 // Every message is written here on purpose. Messages never contain the value
 // that was read, so a secret placed in the wrong variable cannot reach a log.
@@ -19,6 +20,25 @@ function isHttpOrigin(value: string): boolean {
   const url = new URL(value);
   return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
 }
+
+function boundedIntSchema(message: string, min: number, max: number, fallback: string) {
+  return z.preprocess(
+    emptyToUndefined,
+    z
+      .string({ error: message })
+      .regex(/^\d+$/, { error: message })
+      .default(fallback)
+      .transform(Number)
+      .pipe(z.number().min(min, message).max(max, message)),
+  );
+}
+
+const databaseUrlSchema = z.preprocess(
+  emptyToUndefined,
+  z
+    .string({ error: "is required" })
+    .refine(isPostgresUrl, { error: "must be a postgres:// or postgresql:// connection URL" }),
+);
 
 const nodeEnvSchema = z.preprocess(
   emptyToUndefined,
@@ -54,10 +74,31 @@ export const envSchema = z
     NODE_ENV: nodeEnvSchema,
     PORT: portSchema,
     CORS_ORIGINS: corsOriginsSchema,
+    DATABASE_URL: databaseUrlSchema,
+    DATABASE_POOL_MAX: boundedIntSchema("must be an integer from 1 to 20", 1, 20, "5"),
+    DATABASE_CONNECTION_TIMEOUT_MS: boundedIntSchema(
+      "must be an integer from 1000 to 60000",
+      1000,
+      60000,
+      "10000",
+    ),
+    DATABASE_IDLE_TIMEOUT_MS: boundedIntSchema(
+      "must be an integer from 1000 to 600000",
+      1000,
+      600000,
+      "10000",
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") {
       return;
+    }
+    if (!hasVerifyFull(env.DATABASE_URL)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL"],
+        message: "must use sslmode=verify-full in production",
+      });
     }
     if (env.CORS_ORIGINS.length === 0) {
       ctx.addIssue({
@@ -79,4 +120,10 @@ export const envSchema = z
     nodeEnv: env.NODE_ENV,
     port: env.PORT,
     corsOrigins: env.CORS_ORIGINS,
+    database: {
+      url: env.DATABASE_URL,
+      poolMax: env.DATABASE_POOL_MAX,
+      connectionTimeoutMs: env.DATABASE_CONNECTION_TIMEOUT_MS,
+      idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS,
+    },
   }));
