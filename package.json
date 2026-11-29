@@ -27,6 +27,8 @@
     "db:generate": "drizzle-kit generate",
     "db:generate:custom": "drizzle-kit generate --custom",
     "db:migrate": "drizzle-kit migrate --config=drizzle.migrate.config.ts",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
     "check":"npm run typecheck && npm run lint && npm run format:check && npm run test && npm run test:e2e && npm run build"
   },
   "dependencies": {
