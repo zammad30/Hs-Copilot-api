@@ -51,7 +51,9 @@ Each task is planned first, and I approve every new dependency one by one at its
 | 2c   | `DatabaseModule` (global), `database` config slice, `/health` database ping. Dependencies: `drizzle-orm`, `pg`, `@types/pg` |
 | 2d   | Migration tooling in `drizzle/`, `db:generate` and `db:migrate`. Dependency: `drizzle-kit`                                  |
 | 2e   | Docker test database, `TEST_DATABASE_URL` guard, e2e harness                                                                |
-| 2f   | Identity tables migration, `IdGenerator`, database rules and their tests                                                    |
+| 2f   | Identity tables migration, `IdGenerator`, database rules and their tests (done)                                             |
+
+The first `npm run db:migrate` on the Docker dev database worked (3 migrations).
 
 ## Git (I do all of it)
 
@@ -70,5 +72,7 @@ Each task is planned first, and I approve every new dependency one by one at its
 ## Running things on Windows
 
 `npm run check` needs the Docker test database. Start Docker Desktop and run `npm run db:up` first (it waits until the database is healthy). `npm run db:down` stops it and keeps the data. Without the database, the tests that use it fail with "Test database is not reachable". To remove the data too, run `docker compose down -v`.
+
+Generate a migration in PowerShell with `npx drizzle-kit generate --name=<name>` (a hand-written one: `npx drizzle-kit generate --custom --name=<name>`). Run `npx drizzle-kit generate` once more afterwards: it must say there are no schema changes.
 
 Run npm scripts in PowerShell, not Claude Code's bash shell. `npm run check` is the one gate.
