@@ -33,7 +33,7 @@ function boundedIntSchema(message: string, min: number, max: number, fallback: s
   );
 }
 
-const databaseUrlSchema = z.preprocess(
+export const databaseUrlSchema = z.preprocess(
   emptyToUndefined,
   z
     .string({ error: "is required" })
