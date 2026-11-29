@@ -69,4 +69,6 @@ Each task is planned first, and I approve every new dependency one by one at its
 
 ## Running things on Windows
 
+`npm run check` needs the Docker test database. Start Docker Desktop and run `npm run db:up` first (it waits until the database is healthy). `npm run db:down` stops it and keeps the data. Without the database, the tests that use it fail with "Test database is not reachable". To remove the data too, run `docker compose down -v`.
+
 Run npm scripts in PowerShell, not Claude Code's bash shell. `npm run check` is the one gate.
