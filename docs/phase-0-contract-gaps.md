@@ -2,7 +2,7 @@
 
 Source: docs/api-contract.md (frontend view). Goal: close these gaps in the contract BEFORE the code that needs them. Order of work for every gap: you decide -> update docs/api-contract.md -> update the frontend zod schemas and MSW handlers if the answer changes them -> backend code.
 
-## Status (contract version 1, 2026-11-26)
+## Status (contract version 1, 2026-11-26; G13 and G22 updated in version 4, 2026-11-29)
 
 All gaps are closed in docs/api-contract.md. The text of each gap below is kept as history. Where the final answer differs from the default written in the gap, this table wins.
 
@@ -18,14 +18,14 @@ All gaps are closed in docs/api-contract.md. The text of each gap below is kept 
 | G09, G10   | closed          | Confidence 0 to 100. Codes returned dotted (4.2.rest), confirmed by the frontend                                                                                           |
 | G11        | closed          | As the default                                                                                                                                                             |
 | G12        | closed, decided | `/health` pings the database from Phase 2, 503 if down                                                                                                                     |
-| G13        | provisional     | Cookie text is a target. Final in Phase 3 (open decision 3)                                                                                                                |
+| G13        | closed, decided | Contract version 4: `SameSite=Lax` cookie behind a same-origin rewrite, `Origin` check on non-GET requests (decision of 2026-11-29)                                        |
 | G14, G15   | closed, changed | Sign-up password 8 to 128, sign-in password 1 to 128, email at most 254                                                                                                    |
 | G16        | closed, decided | Demo mode, always `{ok:true}`, no email, no confirm endpoint                                                                                                               |
 | G17, G19   | closed          | As the default                                                                                                                                                             |
 | G18        | closed          | As the default. No frontend caller yet                                                                                                                                     |
 | G20        | closed, decided | Single-use token link and `POST /auth/accept-invite`. The token is returned as `Member.inviteToken`                                                                        |
 | G21        | closed, decided | Role matrix as written. The UI today disables only admin settings                                                                                                          |
-| G22        | provisional     | Limits are a target. The mechanism is a Phase 3 proposal                                                                                                                   |
+| G22        | closed, changed | Contract version 4: database counters per IP only. Sign-in, sign-up, reset and accept-invite get 10 per 15 minutes each. Per-user limits come later                        |
 | G23 to G29 | closed          | As the default                                                                                                                                                             |
 | G30        | closed, changed | Description limit 1000                                                                                                                                                     |
 | G31        | closed, decided | Placeholders while the run works. `Classification.agentRunId` added                                                                                                        |
