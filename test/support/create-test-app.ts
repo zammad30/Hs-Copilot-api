@@ -11,18 +11,23 @@ export interface TestAppOptions {
   corsOrigins?: readonly string[];
   extraModules?: Type<unknown>[];
   databaseExecute?: FakeExecute;
+  // The URL of a database from createTestDatabase(). When set, the app uses the
+  // real DatabaseModule against it. When not set, the database is a fake.
+  databaseUrl?: string;
 }
 
 // Same factory as main.ts. The config goes through the real env schema too.
-// The database is a fake until the Docker harness exists (task 2e).
 export async function createTestApp(options: TestAppOptions = {}): Promise<NestExpressApplication> {
   const config = loadEnv({
     NODE_ENV: "test",
     CORS_ORIGINS: (options.corsOrigins ?? []).join(","),
-    DATABASE_URL: TEST_DATABASE_URL,
+    DATABASE_URL: options.databaseUrl ?? TEST_DATABASE_URL,
   });
   return createApp(config, {
     extraModules: options.extraModules,
-    databaseModuleForTests: FakeDatabaseModule.forTest(options.databaseExecute),
+    databaseModuleForTests:
+      options.databaseUrl === undefined
+        ? FakeDatabaseModule.forTest(options.databaseExecute)
+        : undefined,
   });
 }
