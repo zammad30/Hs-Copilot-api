@@ -2,6 +2,12 @@ import { z } from "zod";
 import { NODE_ENVS } from "./app-config.js";
 import { parseCorsOrigins } from "./cors.js";
 import { hasVerifyFull, isPostgresUrl } from "./database-url.js";
+import {
+  PASSWORD_HASH_LOG_N_DEFAULT,
+  PASSWORD_HASH_LOG_N_MAX,
+  PASSWORD_HASH_LOG_N_MIN,
+  PASSWORD_HASH_LOG_N_PRODUCTION_MIN,
+} from "./password-hash-limits.js";
 
 // Every message is written here on purpose. Messages never contain the value
 // that was read, so a secret placed in the wrong variable cannot reach a log.
@@ -88,10 +94,23 @@ export const envSchema = z
       600000,
       "10000",
     ),
+    PASSWORD_HASH_LOG_N: boundedIntSchema(
+      `must be an integer from ${PASSWORD_HASH_LOG_N_MIN} to ${PASSWORD_HASH_LOG_N_MAX}`,
+      PASSWORD_HASH_LOG_N_MIN,
+      PASSWORD_HASH_LOG_N_MAX,
+      String(PASSWORD_HASH_LOG_N_DEFAULT),
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") {
       return;
+    }
+    if (env.PASSWORD_HASH_LOG_N < PASSWORD_HASH_LOG_N_PRODUCTION_MIN) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["PASSWORD_HASH_LOG_N"],
+        message: `must be at least ${PASSWORD_HASH_LOG_N_PRODUCTION_MIN} in production`,
+      });
     }
     if (!hasVerifyFull(env.DATABASE_URL)) {
       ctx.addIssue({
@@ -126,4 +145,5 @@ export const envSchema = z
       connectionTimeoutMs: env.DATABASE_CONNECTION_TIMEOUT_MS,
       idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS,
     },
+    passwordHash: { logN: env.PASSWORD_HASH_LOG_N },
   }));

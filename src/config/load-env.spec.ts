@@ -34,7 +34,31 @@ describe("loadEnv", () => {
         connectionTimeoutMs: 10000,
         idleTimeoutMs: 10000,
       },
+      passwordHash: { logN: 17 },
     });
+  });
+
+  it("reads the password hash cost", () => {
+    expect(loadEnv({ DATABASE_URL: DB_URL, PASSWORD_HASH_LOG_N: "12" }).passwordHash).toEqual({
+      logN: 12,
+    });
+  });
+
+  it("names the password hash cost rule without echoing the value", () => {
+    const error = catchConfigError({ DATABASE_URL: DB_URL, PASSWORD_HASH_LOG_N: "cost-secret-9" });
+    expect(error.message).toContain("PASSWORD_HASH_LOG_N: must be an integer from 10 to 18");
+    expect(error.message).not.toContain("cost-secret");
+  });
+
+  it("names the production minimum of the password hash cost", () => {
+    const error = catchConfigError({
+      NODE_ENV: "production",
+      CORS_ORIGINS: "https://a.test",
+      DATABASE_URL: PROD_DB_URL,
+      PASSWORD_HASH_LOG_N: "12",
+    });
+    expect(error.message).toContain("PASSWORD_HASH_LOG_N: must be at least 15 in production");
+    expect(error.message).not.toContain("12");
   });
 
   it("reads the database pool settings", () => {
@@ -57,6 +81,7 @@ describe("loadEnv", () => {
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(config.corsOrigins)).toBe(true);
     expect(Object.isFrozen(config.database)).toBe(true);
+    expect(Object.isFrozen(config.passwordHash)).toBe(true);
   });
 
   it("throws one error that lists every failing variable and rule", () => {
