@@ -40,7 +40,7 @@ src/
   app.module.ts           root module, imports feature modules
   app.factory.ts          createApp(config): the one way to build the app (main.ts and e2e tests both use it)
   app.setup.ts            configureApp(app, config): prefix, parsers, CORS, filter, pipe (called by createApp)
-  config/                 env schema, loadEnv, frozen AppConfig with a database slice and trustProxyHops, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
+  config/                 env schema, loadEnv, frozen AppConfig with a database slice, a passwordHash slice (logN) and trustProxyHops, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
   common/
     errors/               AppError (may carry response headers, for Retry-After) and typed errors with a stable code
     ids/                  IdGenerator provider (crypto.randomUUID)
@@ -56,7 +56,7 @@ src/
     health/               GET /health
     plans/                GET /plans (constants only)
     rate-limit/           database counters for the auth routes, the rate limit guard
-    auth/                 sign-in, sign-out, reset, sessions, AuthGuard and RolesGuard (see section 12)
+    auth/                 PasswordHasher (task 3c, no module file until 3f), sign-in, sign-out, reset, sessions, AuthGuard and RolesGuard (see section 12)
     onboarding/           POST /auth/sign-up, POST /auth/accept-invite
     me/                   GET/PATCH /me
     workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4)
@@ -164,4 +164,4 @@ Decisions live in docs/decisions.md with a date and a reason. This file describe
 - **Sliding expiry and `lastActiveAt`:** when `last_used_at` is older than 5 minutes (time from the `Clock`), one conditional `UPDATE` moves `sessions.expires_at` to 7 days from now and sets `last_used_at`, and another sets `members.last_active_at` with the same 5 minute condition. The condition makes concurrent requests write at most once. A failed touch is logged without personal data and never fails the request. Expired session rows are removed on write requests.
 - **Rate limits:** the `rate-limit` module keeps one row per key in `rate_limits` (SHA-256 of scope + client IP, window start, count) and updates it with one atomic upsert. Scopes: `sign-in`, `sign-up`, `reset`, `accept-invite`, each 10 per 15 minutes. The client IP comes from Express with `trust proxy` set to `TRUST_PROXY_HOPS` (default 0, set at deploy). The key is pseudonymized, not anonymous. Rows are removed after their window, on write requests.
 - **429 before 401:** the contract says 429 is checked before 401 and before 422. Guards from different modules run in the order their `APP_GUARD` providers are registered, which depends on module import order. Task 3d decides how the order is guaranteed (one composed guard or a middleware) and proves it with a test.
-- **Passwords:** scrypt from `node:crypto`, PHC string with the parameters inside, NFKC before hashing, at most 2 concurrent hashes. An unknown email still runs a dummy hash. A hash with older parameters is rehashed at sign-in.
+- **Passwords:** scrypt from `node:crypto`, PHC string with the parameters inside, NFKC before hashing, at most 2 concurrent hashes. An unknown email still runs a dummy hash. A hash with older parameters is rehashed at sign-in. The cost is `PASSWORD_HASH_LOG_N` (`config.passwordHash.logN`, 10 to 18, default 17, at least 15 in production). The unknown-email dummy is random bytes at the configured cost (no hashing to build it), and a stored hash is accepted only with `ln` 10 to 18, `r=8`, `p=1`. Details in docs/decisions.md (2026-11-30).
