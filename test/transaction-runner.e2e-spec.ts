@@ -5,6 +5,7 @@ import { TransactionRunner } from "../src/database/transaction-runner.js";
 import type { Transaction } from "../src/database/transaction.js";
 import { createTestDatabase } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
+import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 import { TransactionProbeRepository } from "./support/transaction-probe.repository.js";
 
 const ids = new IdGenerator();
@@ -27,7 +28,7 @@ describe("TransactionRunner (real Postgres)", () => {
     testDb = await createTestDatabase();
     repository = new TransactionProbeRepository(drizzle({ client: testDb.pool }));
     runner = new TransactionRunner(testDb.pool);
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   afterEach(async () => {
     await testDb.reset();
@@ -35,7 +36,7 @@ describe("TransactionRunner (real Postgres)", () => {
 
   afterAll(async () => {
     await testDb.close();
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   // Every connection must be back in the pool and nobody may be waiting.
   function expectPoolIdle(): void {

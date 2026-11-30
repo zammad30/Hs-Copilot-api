@@ -5,6 +5,7 @@ import request from "supertest";
 import { createTestApp } from "./support/create-test-app.js";
 import { createTestDatabase, TestDatabaseUnavailableError } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
+import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 // A port that was free a moment ago, so nothing listens on it.
 async function getClosedPort(): Promise<number> {
@@ -28,12 +29,12 @@ describe("test database harness with the Docker database (e2e)", () => {
   beforeAll(async () => {
     database = await createTestDatabase();
     app = await createTestApp({ databaseUrl: database.url });
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   afterAll(async () => {
     await app.close();
     await database.close();
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   it("serves /health through the real DatabaseModule", async () => {
     const response = await request(app.getHttpServer()).get("/api/v1/health").expect(200);
@@ -56,15 +57,19 @@ describe("test database harness with the Docker database (e2e)", () => {
     expect(result.rows[0]?.count).toBe("0");
   });
 
-  it("drops a database on close and leaves the others alone", async () => {
-    const other = await createTestDatabase();
-    await other.close();
-    const result = await database.pool.query<{ count: string }>(
-      "SELECT count(*) AS count FROM pg_database WHERE datname = $1",
-      [other.name],
-    );
-    expect(result.rows[0]?.count).toBe("0");
-  });
+  it(
+    "drops a database on close and leaves the others alone",
+    async () => {
+      const other = await createTestDatabase();
+      await other.close();
+      const result = await database.pool.query<{ count: string }>(
+        "SELECT count(*) AS count FROM pg_database WHERE datname = $1",
+        [other.name],
+      );
+      expect(result.rows[0]?.count).toBe("0");
+    },
+    DATABASE_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("test database harness with nothing listening (e2e)", () => {

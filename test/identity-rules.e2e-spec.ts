@@ -5,6 +5,7 @@ import { readErrorCode } from "../src/common/errors/error-code.js";
 import { IdGenerator } from "../src/common/ids/id-generator.js";
 import { createTestDatabase } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
+import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 const ids = new IdGenerator();
 
@@ -97,11 +98,11 @@ describe("identity database rules (e2e)", () => {
   beforeAll(async () => {
     database = await createTestDatabase();
     pool = database.pool;
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   afterAll(async () => {
     await database.close();
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   beforeEach(async () => {
     await database.reset();

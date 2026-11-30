@@ -111,7 +111,9 @@ export async function createTestDatabase(
 
   const close = async (): Promise<void> => {
     await pool.end();
-    const dropper = await connectAdmin(baseUrl, 1);
+    // Same attempts as creation: one try with a 1 second limit failed under load
+    // and left the database behind.
+    const dropper = await connectAdmin(baseUrl, CONNECT_ATTEMPTS);
     try {
       await dropper.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(name)} WITH (FORCE)`);
     } finally {

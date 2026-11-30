@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createTestDatabase } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
+import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 const JOURNAL_PATH = fileURLToPath(new URL("../drizzle/meta/_journal.json", import.meta.url));
 
@@ -23,11 +24,11 @@ describe("identity schema after the migrations (e2e)", () => {
 
   beforeAll(async () => {
     database = await createTestDatabase();
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   afterAll(async () => {
     await database.close();
-  });
+  }, DATABASE_TEST_TIMEOUT_MS);
 
   it("applies every migration from drizzle/ in the test database", async () => {
     const result = await database.pool.query<{ count: string }>(
