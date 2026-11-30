@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795942527193,
+      "tag": "0000_workspaces_members",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795948995704,
+      "tag": "0001_users_sessions_review_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795948997940,
+      "tag": "0002_last_admin_trigger",
+      "breakpoints": true
+    }
+  ]
+}

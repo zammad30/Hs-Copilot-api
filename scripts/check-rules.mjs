@@ -1,9 +1,11 @@
 // Project rules that the linter cannot enforce. Runs as part of "npm run lint".
 //   1. No suppression comments, no enums, no "export *" barrels in code files.
 //   2. No long dash character in any text file.
+//   3. Database imports only in repositories (scripts/database-import-rule.mjs).
 // Uses only Node built-ins, so it works the same in PowerShell, bash and CI.
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join, relative } from "node:path";
+import { findDatabaseImportViolations } from "./database-import-rule.mjs";
 
 const ROOT = process.cwd();
 const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git"]);
@@ -39,7 +41,8 @@ for (const file of walk(ROOT)) {
   const ext = extname(file);
   if (!TEXT_EXT.has(ext)) continue;
   const name = relative(ROOT, file).replaceAll("\\", "/");
-  const lines = readFileSync(file, "utf8").split(/\r?\n/);
+  const text = readFileSync(file, "utf8");
+  const lines = text.split(/\r?\n/);
   lines.forEach((line, index) => {
     const where = `${name}:${index + 1}`;
     if (line.includes(LONG_DASH)) {
@@ -52,6 +55,11 @@ for (const file of walk(ROOT)) {
     if (ENUM.test(line)) problems.push(`${where}  enums are not allowed, use a union type or "as const"`);
     if (BARREL.test(line)) problems.push(`${where}  barrel re-export is not allowed`);
   });
+  if (ext === ".ts") {
+    for (const violation of findDatabaseImportViolations(name, text)) {
+      problems.push(violation.message);
+    }
+  }
 }
 
 if (problems.length > 0) {

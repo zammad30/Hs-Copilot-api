@@ -1,0 +1,25 @@
+# Local Postgres for development and tests. Throwaway credentials, bound to
+# 127.0.0.1 only. The dev database is hs_copilot_dev. The test harness creates
+# its own hs_copilot_test_* databases in this same container.
+services:
+  postgres:
+    image: postgres:18
+    container_name: hs-copilot-pg
+    ports:
+      - "127.0.0.1:5433:5432"
+    environment:
+      POSTGRES_USER: hs_copilot
+      POSTGRES_PASSWORD: hs_copilot_local
+      POSTGRES_DB: hs_copilot_dev
+    volumes:
+      # Postgres 18 and later keep PGDATA under /var/lib/postgresql/18/docker,
+      # so the volume is mounted one level up (not at .../data).
+      - hs-copilot-pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hs_copilot -d hs_copilot_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  hs-copilot-pg-data:

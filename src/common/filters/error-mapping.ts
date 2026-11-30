@@ -1,5 +1,6 @@
 import { HttpException } from "@nestjs/common";
 import { AppError } from "../errors/app-error.js";
+import type { ResponseHeaders } from "../errors/app-error.js";
 
 export interface ErrorBody {
   error: { code: string; message: string; details?: unknown };
@@ -9,6 +10,8 @@ export interface MappedError {
   status: number;
   body: ErrorBody;
   isUnexpected: boolean;
+  // Only present when the error carries headers.
+  headers?: ResponseHeaders;
 }
 
 const INTERNAL_MESSAGE = "Something went wrong";
@@ -40,10 +43,12 @@ function internal(): MappedError {
 
 export function mapException(exception: unknown): MappedError {
   if (exception instanceof AppError) {
+    const hasHeaders = exception.headers !== undefined && Object.keys(exception.headers).length > 0;
     return {
       status: exception.status,
       body: build(exception.code, exception.message, exception.details),
       isUnexpected: exception.status >= 500,
+      ...(hasHeaders ? { headers: exception.headers } : {}),
     };
   }
 

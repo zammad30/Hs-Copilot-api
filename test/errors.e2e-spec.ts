@@ -134,6 +134,29 @@ describe("error handling, validation and request id (e2e)", () => {
     });
   });
 
+  describe("errors with headers", () => {
+    it("returns 429 rate_limited with Retry-After and the contract body", async () => {
+      const response = await request(app.getHttpServer())
+        .get("/api/v1/test-support/rate-limited")
+        .expect(429);
+      expect(response.headers["retry-after"]).toBe("30");
+      expect(response.headers["x-request-id"]).toMatch(UUID_PATTERN);
+      expect(response.headers["content-type"]).toContain("application/json");
+      expect(response.body).toEqual({
+        error: {
+          code: "rate_limited",
+          message: "Too many requests",
+          details: { retryAfterSeconds: 30 },
+        },
+      });
+    });
+
+    it("sends no Retry-After on other errors", async () => {
+      const response = await request(app.getHttpServer()).get("/api/v1/nope").expect(404);
+      expect(response.headers["retry-after"]).toBeUndefined();
+    });
+  });
+
   describe("X-Request-Id", () => {
     it("creates a UUID when the request has none", async () => {
       const response = await request(app.getHttpServer()).get("/api/v1/health");

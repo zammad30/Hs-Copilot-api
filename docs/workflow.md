@@ -31,14 +31,16 @@ One small task at a time. Never more than one module or one concern per task.
 | ----- | -------------------------------------------------------------------------------------------------- | ------------------------- |
 | 0     | Contract review: close the gaps in docs/api-contract.md                                            | done (contract version 3) |
 | 1     | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | done                      |
-| 2     | Database, migrations, identity tables                                                              | in progress               |
-| 3     | Auth, sessions, roles, workspaces, members, seed                                                   |                           |
-| 4     | Plans, limits, usage, expiry                                                                       |                           |
+| 2     | Database, migrations, identity tables                                                              | done                      |
+| 3     | Auth, sessions, roles, members, plans catalog, seed                                                | in progress               |
+| 4     | Workspace endpoints, plan limits, usage, expiry                                                    |                           |
 | 5     | Classifications, decisions, audit trail, review rules                                              |                           |
 | 6     | Batches and export                                                                                 |                           |
 | 7     | Tariff data ingestion, code and path validation                                                    |                           |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
 | 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
+
+Phase 9 starts with docs/deploy-checklist.md: everything the docs mark as not verified until deploy.
 
 ### Phase 2 tasks
 
@@ -51,7 +53,32 @@ Each task is planned first, and I approve every new dependency one by one at its
 | 2c   | `DatabaseModule` (global), `database` config slice, `/health` database ping. Dependencies: `drizzle-orm`, `pg`, `@types/pg` |
 | 2d   | Migration tooling in `drizzle/`, `db:generate` and `db:migrate`. Dependency: `drizzle-kit`                                  |
 | 2e   | Docker test database, `TEST_DATABASE_URL` guard, e2e harness                                                                |
-| 2f   | Identity tables migration, `IdGenerator`, database rules and their tests                                                    |
+| 2f   | Identity tables migration, `IdGenerator`, database rules and their tests (done)                                             |
+
+The first `npm run db:migrate` on the Docker dev database worked (3 migrations).
+
+### Phase 3 tasks
+
+Each task is planned first. No new dependency is expected in Phase 3. The one new config variable is `TRUST_PROXY_HOPS` (task 3d).
+
+| Task | Work                                                                                                                                                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 3a   | Docs only: contract version 4, decisions, architecture, workflow, CLAUDE.md                                                                                                                                                    |
+| 3b   | Plumbing: `Clock`, `TransactionRunner`, `AppError` headers and `Retry-After` in the filter                                                                                                                                     |
+| 3b2  | Rule `database-imports` in `scripts/check-rules.mjs` (only repositories import the database), and `docs/deploy-checklist.md`                                                                                                   |
+| 3c   | `PasswordHasher` (scrypt, PHC string, NFKC, at most 2 at once). No routes                                                                                                                                                      |
+| 3d   | Rate limit: migration, service, guard, 429 e2e, `TRUST_PROXY_HOPS`. Decides how "429 before 401" is guaranteed (one composed guard or middleware, since `APP_GUARD` order across modules depends on import order), with a test |
+| 3e   | Origin check and cookie reader and writer                                                                                                                                                                                      |
+| 3f   | Session core, `AuthGuard`, `RolesGuard`, `@Roles`, `@CurrentUser`, sign-out, `GET` and `PATCH /me`                                                                                                                             |
+| 3g   | `POST /auth/sign-in`, `POST /auth/reset`                                                                                                                                                                                       |
+| 3h   | `plans` module, `GET /plans`                                                                                                                                                                                                   |
+| 3i   | Minimal `workspaces`, `members` and `review-rules` repositories, then `onboarding`: `POST /auth/sign-up`                                                                                                                       |
+| 3j   | `GET /members`, `PATCH /members/:id`, `DELETE /members/:id`                                                                                                                                                                    |
+| 3k   | `POST /members/invite` (seat check, token, resend). Settles the order of `workspaces`, `review-rules` and `members`                                                                                                            |
+| 3l   | `POST /auth/accept-invite`                                                                                                                                                                                                     |
+| 3m   | Seed script (open item 10 is decided first)                                                                                                                                                                                    |
+
+Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 
 ## Git (I do all of it)
 
@@ -68,5 +95,9 @@ Each task is planned first, and I approve every new dependency one by one at its
 - `/check-contract <slug>`: compare one module with docs/api-contract.md.
 
 ## Running things on Windows
+
+`npm run check` needs the Docker test database. Start Docker Desktop and run `npm run db:up` first (it waits until the database is healthy). `npm run db:down` stops it and keeps the data. Without the database, the tests that use it fail with "Test database is not reachable". To remove the data too, run `docker compose down -v`.
+
+Generate a migration in PowerShell with `npx drizzle-kit generate --name=<name>` (a hand-written one: `npx drizzle-kit generate --custom --name=<name>`). Run `npx drizzle-kit generate` once more afterwards: it must say there are no schema changes.
 
 Run npm scripts in PowerShell, not Claude Code's bash shell. `npm run check` is the one gate.

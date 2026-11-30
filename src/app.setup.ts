@@ -22,7 +22,7 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
     origin: [...config.corsOrigins],
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    exposedHeaders: ["X-Request-Id"],
+    exposedHeaders: ["X-Request-Id", "Retry-After"],
   });
   app.use(jsonContentTypeMiddleware);
   app.useBodyParser("json", { limit: JSON_BODY_LIMIT });

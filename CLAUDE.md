@@ -20,7 +20,7 @@ The frontend parses every response with zod. Any mismatch with the contract show
 - Node 22.22.3 (see `.nvmrc`), npm. NestJS 12 with the Express adapter. ESM only (`"type": "module"`).
 - TypeScript strict. Tests: Vitest + supertest. Lint: oxlint (type-aware). Format: Prettier.
 - Database: Postgres on Neon, Drizzle ORM with node-postgres (`pg`) and drizzle-kit, exact versions pinned. Validation: zod through Nest's `StandardSchemaValidationPipe`. See docs/decisions.md.
-- NOT decided yet. Do not add, assume or stub any of these: auth transport and session details (cookie, SameSite, CSRF), password hashing, rate limiting, CSV parser, queue or background jobs, email. See docs/decisions.md. When a task needs one, stop and propose options with pros, cons and a recommendation.
+- NOT decided yet. Do not add, assume or stub any of these: CSV parser, queue or background jobs, email. Auth transport, password hashing and rate limiting are decided (see docs/decisions.md, 2026-11-29). See docs/decisions.md. When a task needs one, stop and propose options with pros, cons and a recommendation.
 - No new dependency without my explicit approval. Ask first with: the package, the reason, the smallest alternative, and whether it is maintained. Changing the version of an existing dependency also needs approval.
 - Nest 12 is newer than your training data. For any Nest API you are not sure about, read docs.nestjs.com/llms.txt and the linked page before writing code.
 
@@ -32,6 +32,7 @@ Details and folder layout: docs/architecture.md.
 - Controllers are thin. They read the request, call one service method, return the result. No business rules, no database access, no authorization logic inside a controller.
 - Services hold the business rules. Anything that decides "is this allowed" or "what is the new state" lives in a service, as plain testable functions where possible. Services call repositories and never touch the database.
 - Repositories (`<name>.repository.ts`) are the only code that touches the database. Every method that reads or writes workspace data takes `workspaceId` as a required parameter, so a query without it does not compile. A repository queries only tables its own module owns, plus read-only joins on tables owned by a lower module. Table definitions live in `src/database/schema`. Services and controllers never import the database handle or the schema.
+- Exceptions, see docs/architecture.md (section 4, rules 1 and 4): services may inject `TransactionRunner` and pass its opaque handle to repositories, and the auth session lookup may do a read-only join on `members` and `workspaces`.
 - Cross-cutting code lives in `src/common` (filters, guards, pipes, interceptors, decorators). Config lives in `src/config`.
 - A module may use another module only through its exported providers, imported via the module's `imports` array. No deep imports into another module's files. No circular module imports. Never use `forwardRef`; fix the design instead. The only exceptions are `AppConfigModule` and `DatabaseModule`. They are global infrastructure modules, so their providers (`APP_CONFIG` and the database handle) can be injected without an import. No other module may be global.
 - Create modules and folders only when the current task needs them. Do not pre-create empty modules.

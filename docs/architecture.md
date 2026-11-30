@@ -19,8 +19,8 @@ The frontend never talks to the database or the AI service directly.
 
 | Step | Nest part            | Job                                                                         |
 | ---- | -------------------- | --------------------------------------------------------------------------- |
-| 1    | Middleware           | Request id, size limits, cookies                                            |
-| 2    | Guard                | Is the user signed in? Does the role allow this route?                      |
+| 1    | Middleware           | Request id, Origin check on non-GET requests, size limits                   |
+| 2    | Guard                | Rate limit on auth routes, then session and role checks                     |
 | 3    | Interceptor (before) | Logging, timing                                                             |
 | 4    | Pipe                 | Validate and convert body, query, params with a schema                      |
 | 5    | Controller           | Hand the clean input to the service                                         |
@@ -40,24 +40,26 @@ src/
   app.module.ts           root module, imports feature modules
   app.factory.ts          createApp(config): the one way to build the app (main.ts and e2e tests both use it)
   app.setup.ts            configureApp(app, config): prefix, parsers, CORS, filter, pipe (called by createApp)
-  config/                 env schema, loadEnv, frozen AppConfig with a database slice, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
+  config/                 env schema, loadEnv, frozen AppConfig with a database slice, a passwordHash slice (logN) and trustProxyHops, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
   common/
-    errors/               AppError and typed errors with a stable code
+    errors/               AppError (may carry response headers, for Retry-After) and typed errors with a stable code
     ids/                  IdGenerator provider (crypto.randomUUID)
+    time/                 Clock provider (tests control time)
     filters/              global exception filter (contract error shape)
-    guards/               auth guard, roles guard
     pipes/                schema validation pipe, strictObject helper, issue mapping
     interceptors/         logging
     decorators/           @Public, @Roles, @CurrentUser
-    http/                 middleware (request id, no-store, JSON content type), pagination helpers, list response builder
-  database/               Phase 2: DatabaseModule.forRoot(config.database) (global), pool and handle provider
+    http/                 middleware (request id, no-store, Origin check, JSON content type), session cookie reader and writer, pagination helpers, list response builder
+  database/               Phase 2: DatabaseModule.forRoot(config.database) (global), pool and handle provider, TransactionRunner (Phase 3)
     schema/               Drizzle table definitions, one file per table: <name>.table.ts
   modules/
     health/               GET /health
-    plans/                GET /plans
-    auth/                 sign-in, sign-up, reset, sign-out, sessions
+    plans/                GET /plans (constants only)
+    rate-limit/           database counters for the auth routes, the rate limit guard
+    auth/                 PasswordHasher (task 3c, no module file until 3f), sign-in, sign-out, reset, sessions, AuthGuard and RolesGuard (see section 12)
+    onboarding/           POST /auth/sign-up, POST /auth/accept-invite
     me/                   GET/PATCH /me
-    workspaces/           GET/PATCH /workspace, plan, limits, usage
+    workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4)
     members/              members, invites, roles
     review-rules/         GET/PUT /review-rules
     classifications/      CRUD, decisions, audit trail, path, expiry
@@ -68,6 +70,7 @@ src/
     tariff/               Phase 7: tariff data, code validation, path lookup
 test/                     e2e tests (supertest) and contract tests, test database harness (Phase 2)
 scripts/                  repo tools (check-rules, migrate script, seed from Phase 3)
+docker-compose.yml        local Postgres 18 for development and tests (Phase 2)
 drizzle/                  SQL migration files from drizzle-kit and hand-written SQL migrations (Phase 2)
 docs/                     this folder
 ```
@@ -76,15 +79,21 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 
 ## 4. Module rules
 
-1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files. The only exceptions: a repository may do read-only joins on tables owned by a lower module (for example the members list reads `users.name`), and it never writes another module's table.
+1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files. The only exceptions: a repository may do read-only joins on tables owned by a lower module (for example the members list reads `users.name`), and it never writes another module's table. One more exception: the auth session lookup and sign-in may do a read-only join on `members` (role, status) and `workspaces` (name), because `users` and `sessions` have composite foreign keys into those tables.
 2. Allowed direction of dependencies (top may use bottom):
    `classifications, batches, export` -> `workspaces (plan, limits, usage)`, `review-rules`, `members` -> `auth` -> `common`, `config`, `database`.
+   `onboarding` -> `members`, `review-rules`, `workspaces`, `auth`. Nothing depends on `onboarding`.
+   `auth` -> `rate-limit`. `members` -> `plans`.
+   Everything depends down on `common` and `database`.
    `agent-runs` is used by `classifications` and `batches`. `tariff` is used by `classifications`.
+   Open until task 3k: `workspaces`, `review-rules` and `members` are listed at one level, but the invite seat check needs the workspace plan. The order among them is settled in the 3k brief. Task 3d settles how the `onboarding` routes get the rate limit guard.
 3. If two modules need the same logic, move it down (a shared provider in a lower module or `common`), never sideways.
-4. Controllers: parse, call, return. Services: decide. Repositories: talk to the database only. Services and controllers never import the database handle or the schema.
+4. Controllers: parse, call, return. Services: decide. Repositories: talk to the database only. Services and controllers never import the database handle or the schema. The one database type a service may use is `TransactionRunner` and its opaque `Transaction` handle, which it only passes to repository methods. `scripts/check-rules.mjs` enforces this (rule `database-imports`, task 3b2): outside repositories, `src/database`, specs and `src/main.ts`, `src/app.factory.ts` and `src/app.module.ts`, no file in `src` may import `drizzle-orm`, `drizzle-kit`, `pg` or a path into `src/database`. The two exceptions are `transaction-runner.js` (any form) and `transaction.js` (only as `import type { ... }`, not the inline `import { type X }` form).
 5. Every module has a test file for its service rules and an e2e file for its routes.
 6. `AppConfigModule` and `DatabaseModule` are the only global modules. They sit at the bottom of the dependency order, so their providers (`APP_CONFIG`, the database handle) are injected without an import. No other module is global.
-7. Table ownership: `users` and `sessions` belong to `auth`, `members` to `members`, `workspaces` and `usage_counters` to `workspaces`, `review_rules` to `review-rules`. Table definitions live in `src/database/schema` so a foreign key does not need a deep import between modules.
+7. Table ownership: `users` and `sessions` belong to `auth`, `members` to `members`, `workspaces` and `usage_counters` to `workspaces`, `review_rules` to `review-rules`, `rate_limits` to `rate-limit`. Table definitions live in `src/database/schema` so a foreign key does not need a deep import between modules.
+8. Guards: `AuthGuard` (deny by default, `@Public` opens a route) and `RolesGuard` are registered with `APP_GUARD` inside `AuthModule`, which is not global. They live in `auth`, not in `common`, because they need the session repository. The rate limit guard runs before them on the four rate-limited auth routes (section 12).
+9. `members` calls `AuthService.deleteUserAndSessions` (downward) to remove a user. `onboarding` is the only module that creates a workspace together with its first member and user.
 
 ## 5. Contract flow
 
@@ -99,18 +108,21 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 - Every read and write on workspace data is filtered by that `workspaceId`. A record from another workspace is a 404.
 - Enforced twice: every repository method takes `workspaceId` as a required parameter, and the database has `workspace_id NOT NULL` with composite foreign keys, so a row cannot point at another workspace's row.
 - Role checks happen in guards and in services for rules that depend on the data (for example "cannot remove the last admin").
+- The guard reads the role from `members` on every request, so a role change or a removal applies at once.
 
 ## 7. Errors
 
 - Services throw typed errors with a stable `code`. The global filter maps them to the contract shape and the right HTTP status.
 - Unknown errors become 500 `internal_error` with a generic message. Details go to the log, never to the client.
 - The full list of codes lives in docs/api-contract.md (closed in Phase 0).
+- `AppError` may carry response headers. A 429 sets `Retry-After` and `details.retryAfterSeconds` (task 3b).
 
 ## 8. Free-tier facts that shape the design
 
 - Free web services sleep after about 15 minutes without traffic and take around a minute to wake. `/health` is the frontend's wake-up check, so it must be fast and must never need a signed-in user.
 - The disk is not kept between restarts. Never store uploads, sessions or state in files.
-- The process can restart at any time. Run state, batch progress and usage counters live in the database, never in memory only.
+- The process can restart at any time. Run state, batch progress, usage counters and rate limit counters live in the database, never in memory only.
+- Password hashing (scrypt, N=2^17) uses about 128 MiB per hash, so at most 2 hashes run at once. Free-tier RAM and CPU are not verified: the cost is tuned at deploy.
 - No Redis and no queue service. Background work uses database-backed state and is resumed on demand (decisions 4 and 5).
 - The free database may also scale to zero. The first query after idle can be slower. Keep connection handling tolerant (retry once, a longer first-connection timeout, a small pool). How long a wake-up takes: check the provider console.
 - Neon pooled URL for the app, direct URL for migrations only. Never session-level advisory locks (the pooler is in transaction mode) and never the Neon HTTP driver (no interactive transactions). Row locks inside a transaction are fine.
@@ -126,17 +138,30 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 
 - **Stack:** Postgres on Neon (Postgres 18, confirm in 2e), Drizzle ORM, node-postgres (`pg`), drizzle-kit. Exact versions are pinned and recorded in docs/decisions.md.
 - **Config:** `DATABASE_URL` is the pooled URL. It is part of `AppConfig.database` and reaches `DatabaseModule.forRoot(config.database)` from `createApp(config)`. The direct URL is not in `AppConfig`. Only the migration tooling uses it, read through a helper in `src/config` (if drizzle-kit cannot load that helper, `drizzle.config.ts` reads the single variable itself, with a comment). The test harness reads `TEST_DATABASE_URL` the same way.
-- **Migrations:** SQL files in `drizzle/`, generated by drizzle-kit. Triggers and extra constraints are hand-written SQL migrations. They run with an explicit `npm run db:migrate`, never at app start.
+- **Migrations:** SQL files in `drizzle/`, generated by drizzle-kit. Triggers and extra constraints are hand-written SQL migrations (`npm run db:generate:custom -- --name=<name>`). They run with an explicit `npm run db:migrate`, never at app start. There are two root configs: `drizzle.config.ts` for `db:generate` (no credentials) and `drizzle.migrate.config.ts` for `db:migrate`. The second reads `DATABASE_DIRECT_URL` through `src/config` (`loadDatabaseEnv`, `readToolingEnv`) and runs the guards in `src/config/migration-guard.ts`: refuse `NODE_ENV=test`, refuse a `-pooler` host, refuse when `drizzle/` has no SQL file, print host, port and database (never the password). The migrations table is `drizzle.__drizzle_migrations`. There is no `db:push`.
 - **IDs:** UUID v4 made in the app by the `IdGenerator` provider. The database also has `DEFAULT gen_random_uuid()` as a safety net.
 - **Tenancy:** repositories are the only code that touches the database. Every method requires `workspaceId` in its type. Tables for workspace data have `workspace_id NOT NULL` and composite foreign keys.
 - **Rules kept in the database:** unique email (stored lowercase), a trigger as a safety net for the last admin (the service also locks the workspace row), a CHECK on the one-step undo columns, a counter that never goes down, and CHECKs on ranges and formats. Expiry is not stored: it is computed from `created_at` and the plan's retention, which only the code knows.
 - **Limit check:** one atomic conditional `UPDATE` on the usage row in the same transaction as the creation.
-- **Tokens:** invite and session tokens are random and stored only as SHA-256 hashes.
-- **Test database:** Postgres in Docker, same major version as Neon. `TEST_DATABASE_URL` must point at `localhost` or `127.0.0.1`, otherwise the harness refuses to run. Tests never use Neon. PGlite is not used. `psql` is not installed on the dev machine, so use `docker exec` for it. The compose file and harness come in task 2e.
+- **Tokens:** invite and session tokens are 32 random bytes in base64url and stored only as SHA-256 hashes.
+- **Transactions:** `DatabaseModule` also provides `TransactionRunner` (`src/database/transaction-runner.ts`). `run(work)` takes one pooled connection, runs `BEGIN`, gives `work` an opaque `Transaction` handle, commits when `work` returns, rolls back when it throws, and always releases the connection once (it discards the connection when `BEGIN` or `ROLLBACK` failed). The `BEGIN` and `COMMIT` are written in the runner, not in Drizzle's `transaction()`, which leaks the connection when `BEGIN` fails and hides the original error when `ROLLBACK` fails. Repository methods take an optional `tx` as the last parameter, after the required `workspaceId`, and call `executorOf(this.db, tx)` from `src/database/transaction.ts` to pick the plain handle or the transaction's. A handle that already ended throws. Services may inject the runner and pass the handle on, nothing more. A `run` inside a `run` throws (the runner uses `AsyncLocalStorage` only to detect this, repositories never read it), because it would silently open a second, independent transaction. Do not hash passwords or call slow services inside `work`: the transaction holds one connection of a small pool. There is no retry on writes. Behavior through the Neon pooler (transaction mode) is not verified by the tests, which use a direct Postgres. A unique violation (`23505`) is mapped to a typed error by the service. Drizzle wraps the pg error of a failed query and keeps it as `cause`, so the service reads the code with `readDatabaseErrorCode` from `src/common/errors/error-code.ts`, not `readErrorCode`. A sign-up runs workspace, member, review rules, user and session in one transaction, in that order.
+- **Test database:** Postgres 18 in Docker (`docker-compose.yml`, container `hs-copilot-pg`, `127.0.0.1:5433`, `npm run db:up` and `db:down`). One container holds the dev database `hs_copilot_dev` and the test databases. `TEST_DATABASE_URL` (default: the compose database `hs_copilot_test`) must use host `localhost`, `127.0.0.1` or `::1`, must not contain "neon", and its database name must contain "test"; otherwise the harness refuses to run. The guard is `src/config/test-database-env.ts`, used by the harness only and never imported by `main.ts` or an app module. `createTestDatabase()` in `test/support/test-database.ts` makes one fresh database per test file (`<name>_<random>`), applies the migrations in `drizzle/` when there are any, offers `reset()` (truncate between tests) and drops the database on `close()`. The first connection is tried 3 times over about 2 seconds, then the test fails with a clear message that never shows the URL. Tests never use Neon. PGlite is not used. `psql` is not installed on the dev machine, so use `docker exec` for it.
 - **Health ping:** `GET /health` calls `HealthRepository.ping()` (`select 1`, 3 second limit, one retry inside that limit, requests share one running ping). It is the only repository without `workspaceId`, because it reads no workspace data and no table. A failure or timeout is 503 `service_unavailable` with no driver text.
 - **Database access:** `DatabaseModule.forRoot(config.database)` provides the `DATABASE` token (the Drizzle handle). Only repositories inject it. The pool is internal to the module and is closed in `onApplicationShutdown`. Production `DATABASE_URL` must use `sslmode=verify-full`. Tests replace the module through the `databaseModuleForTests` option of `createApp` until the Docker harness exists (2e).
-- **Phase 2 tables:** `workspaces`, `users`, `members` (with invites), `sessions`, `review_rules`, `usage_counters`. Other tables come with their phase. There is no batch items table: `classifications.batch_id` and `batch_row` do the same job.
+- **Identity schema (2f):** `users.id` is the member id. `users` has a composite foreign key `(workspace_id, id, email)` to `members` with no cascade, so a member row cannot be deleted while its user row exists: the service deletes the user first (its sessions go with it), then the member. `users.email` is unique across all workspaces, `members` is unique per workspace only, so one email can be invited in two workspaces but can become a user in only one (the second accept is `email_taken`). `sessions` has a composite foreign key `(workspace_id, user_id)` to `users` with `ON DELETE CASCADE` and stores only the SHA-256 hash of the token, plus `created_at`, `expires_at` (sliding) and `last_used_at` (lets the service move `expires_at` at most every few minutes). `review_rules` has one row per workspace (the workspace id is the primary key). `members_invite_state` is the step 1 rule: an invited member has a token hash and an expiry and no `last_active_at`, an active member has no token hash and no expiry and may have a null `last_active_at` (the contract sets it at sign-up and accept, the service does that). Deleting a workspace cascades to every table above. The last-admin trigger (`HS001`, migration `0002_last_admin_trigger`) locks the workspace row with `FOR NO KEY UPDATE`, so two concurrent removals are serialized, and it lets the cascade of a workspace delete through. Uniqueness of `second_approver_chapters` is checked by the service, a CHECK cannot compare array elements.
+- **Phase 2 tables:** `workspaces`, `users`, `members` (with invites), `sessions`, `review_rules`. `usage_counters` is deferred to Phase 4 (it needs the usage rules of open item 11). Phase 3 adds `rate_limits` (key hash, window start, count, in task 3d). Other tables come with their phase. There is no batch items table: `classifications.batch_id` and `batch_row` do the same job.
 
 ## 11. Decisions log
 
 Decisions live in docs/decisions.md with a date and a reason. This file describes the result, that file explains the choices.
+
+## 12. Sessions, cookies and rate limits (Phase 3)
+
+- **Token and cookie:** the session token is 32 random bytes in base64url and the table stores only its SHA-256 hash. The cookie `hs_session` is `HttpOnly`, `SameSite=Lax`, `Path=/`, has no `Domain`, lasts 7 days and is `Secure` only when `NODE_ENV` is `production`. Sign-out clears it with the same attributes. No env variable controls these attributes. Helpers in `src/common/http` read the one cookie with a small hand-written parser (no `cookie-parser`) and write or clear it.
+- **Same-origin rewrite:** in production the frontend host rewrites `/api/*` to this API, so the cookie is first-party. A cross-site cookie is not supported.
+- **Origin check:** a middleware in `src/common/http`, placed before the body parser, compares `Origin` to `config.corsOrigins` by exact match on every request except `GET` and `OPTIONS`. Missing, `null` or other values give 403 `forbidden`. The preflight is answered by the CORS rules.
+- **Session lookup:** the `AuthGuard` hashes the cookie token and runs one query that joins `sessions`, `users`, `members` and `workspaces` (read-only, see module rule 1) and requires `expires_at > now`. It returns user id, workspace id, role, names and last-used times. A removed member has no session row, so the result is 401.
+- **Sliding expiry and `lastActiveAt`:** when `last_used_at` is older than 5 minutes (time from the `Clock`), one conditional `UPDATE` moves `sessions.expires_at` to 7 days from now and sets `last_used_at`, and another sets `members.last_active_at` with the same 5 minute condition. The condition makes concurrent requests write at most once. A failed touch is logged without personal data and never fails the request. Expired session rows are removed on write requests.
+- **Rate limits:** the `rate-limit` module keeps one row per key in `rate_limits` (SHA-256 of scope + client IP, window start, count) and updates it with one atomic upsert. Scopes: `sign-in`, `sign-up`, `reset`, `accept-invite`, each 10 per 15 minutes. The client IP comes from Express with `trust proxy` set to `TRUST_PROXY_HOPS` (default 0, set at deploy). The key is pseudonymized, not anonymous. Rows are removed after their window, on write requests.
+- **429 before 401:** the contract says 429 is checked before 401 and before 422. Guards from different modules run in the order their `APP_GUARD` providers are registered, which depends on module import order. Task 3d decides how the order is guaranteed (one composed guard or a middleware) and proves it with a test.
+- **Passwords:** scrypt from `node:crypto`, PHC string with the parameters inside, NFKC before hashing, at most 2 concurrent hashes. An unknown email still runs a dummy hash. A hash with older parameters is rehashed at sign-in. The cost is `PASSWORD_HASH_LOG_N` (`config.passwordHash.logN`, 10 to 18, default 17, at least 15 in production). The unknown-email dummy is random bytes at the configured cost (no hashing to build it), and a stored hash is accepted only with `ln` 10 to 18, `r=8`, `p=1`. Details in docs/decisions.md (2026-11-30).

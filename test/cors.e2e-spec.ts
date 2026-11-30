@@ -15,14 +15,16 @@ describe("CORS (e2e)", () => {
     await app.close();
   });
 
-  it("allows a configured origin with credentials and exposes X-Request-Id", async () => {
+  it("allows a configured origin with credentials and exposes X-Request-Id and Retry-After", async () => {
     const response = await request(app.getHttpServer())
       .get("/api/v1/health")
       .set("Origin", ALLOWED_ORIGIN)
       .expect(200);
     expect(response.headers["access-control-allow-origin"]).toBe(ALLOWED_ORIGIN);
     expect(response.headers["access-control-allow-credentials"]).toBe("true");
-    expect(response.headers["access-control-expose-headers"]).toContain("X-Request-Id");
+    const exposed = String(response.headers["access-control-expose-headers"]).split(",");
+    expect(exposed).toContain("X-Request-Id");
+    expect(exposed).toContain("Retry-After");
   });
 
   it("sends no Access-Control-Allow-Origin to an origin that is not configured", async () => {

@@ -1,5 +1,5 @@
 import { BadRequestException, HttpException, NotFoundException } from "@nestjs/common";
-import { AppError, ValidationFailedError } from "../errors/app-error.js";
+import { AppError, RateLimitedError, ValidationFailedError } from "../errors/app-error.js";
 import { mapException } from "./error-mapping.js";
 
 describe("mapException", () => {
@@ -67,5 +67,42 @@ describe("mapException", () => {
   it("maps a thrown non-error value to a generic 500", () => {
     expect(mapException("boom").status).toBe(500);
     expect(mapException(undefined).status).toBe(500);
+  });
+
+  describe("headers", () => {
+    it("passes the headers of an AppError through", () => {
+      const mapped = mapException(
+        new AppError(409, "conflict", "Conflict", undefined, { "X-Test": "1" }),
+      );
+      expect(mapped.headers).toEqual({ "X-Test": "1" });
+    });
+
+    it("has no headers key for an AppError without headers or with an empty set", () => {
+      expect(mapException(new AppError(409, "conflict", "Conflict"))).not.toHaveProperty("headers");
+      expect(
+        mapException(new AppError(409, "conflict", "Conflict", undefined, {})),
+      ).not.toHaveProperty("headers");
+    });
+
+    it("has no headers key for other errors", () => {
+      expect(mapException(new NotFoundException())).not.toHaveProperty("headers");
+      expect(mapException(new Error("x"))).not.toHaveProperty("headers");
+    });
+
+    it("maps a RateLimitedError to the contract 429 body and Retry-After", () => {
+      const mapped = mapException(new RateLimitedError(120));
+      expect(mapped).toEqual({
+        status: 429,
+        body: {
+          error: {
+            code: "rate_limited",
+            message: "Too many requests",
+            details: { retryAfterSeconds: 120 },
+          },
+        },
+        isUnexpected: false,
+        headers: { "Retry-After": "120" },
+      });
+    });
   });
 });

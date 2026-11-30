@@ -1,19 +1,22 @@
 import { Logger, NotFoundException } from "@nestjs/common";
 import type { ArgumentsHost } from "@nestjs/common";
+import { RateLimitedError } from "../errors/app-error.js";
 import { AllExceptionsFilter } from "./all-exceptions.filter.js";
 
 function createHost(headersSent = false) {
   const json = vi.fn();
   const status = vi.fn(() => ({ json }));
+  const setHeader = vi.fn();
   const response = {
     headersSent,
     status,
+    setHeader,
     getHeader: vi.fn(() => "req-id-12345"),
   };
   const host = {
     switchToHttp: () => ({ getResponse: () => response }),
   } as unknown as ArgumentsHost;
-  return { host, status, json };
+  return { host, status, json, setHeader };
 }
 
 describe("AllExceptionsFilter", () => {
@@ -49,8 +52,36 @@ describe("AllExceptionsFilter", () => {
   });
 
   it("writes nothing when the headers are already sent", () => {
-    const { host, status } = createHost(true);
-    new AllExceptionsFilter().catch(new NotFoundException(), host);
+    const { host, status, setHeader } = createHost(true);
+    new AllExceptionsFilter().catch(new RateLimitedError(30), host);
     expect(status).not.toHaveBeenCalled();
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it("sets the headers of the error before it writes the body", () => {
+    const { host, status, json, setHeader } = createHost();
+    const order: string[] = [];
+    setHeader.mockImplementation((name: string) => order.push(`header:${name}`));
+    status.mockImplementation(() => {
+      order.push("status");
+      return { json };
+    });
+    new AllExceptionsFilter().catch(new RateLimitedError(30), host);
+    expect(setHeader).toHaveBeenCalledWith("Retry-After", "30");
+    expect(order).toEqual(["header:Retry-After", "status"]);
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: {
+        code: "rate_limited",
+        message: "Too many requests",
+        details: { retryAfterSeconds: 30 },
+      },
+    });
+  });
+
+  it("sets no header for an error without headers", () => {
+    const { host, setHeader } = createHost();
+    new AllExceptionsFilter().catch(new NotFoundException(), host);
+    expect(setHeader).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import type { DatabaseConfig } from "../config/app-config.js";
 import { createPool } from "./create-pool.js";
 import { DATABASE, DATABASE_POOL } from "./database.tokens.js";
 import type { Database } from "./database.tokens.js";
+import { TransactionRunner } from "./transaction-runner.js";
 
 // Global infrastructure module (see docs/architecture.md, module rule 6).
 @Module({})
@@ -26,8 +27,9 @@ export class DatabaseModule implements OnApplicationShutdown {
           useFactory: (pool: Pool): Database => drizzle({ client: pool }),
           inject: [DATABASE_POOL],
         },
+        TransactionRunner,
       ],
-      exports: [DATABASE],
+      exports: [DATABASE, TransactionRunner],
     };
   }
 

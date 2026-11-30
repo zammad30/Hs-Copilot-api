@@ -1,6 +1,6 @@
 # API contract
 
-Contract version: 3 (2026-11-27). This file is identical in the API repo and the frontend repo. Every change raises the number and is made in both repos in the same week.
+Contract version: 4 (2026-11-29). This file is identical in the API repo and the frontend repo. Every change raises the number and is made in both repos in the same week.
 
 Base path `/api/v1`. The NestJS/FastAPI backend implements this. When it changes: update this file first, then zod schemas in `entities/*/model`, then MSW handlers. Errors: `{ "error": { "code": string, "message": string, "details"?: unknown } }`. Lists: `{ "items": T[], "total": number, "page": number, "pageSize": number }`.
 
@@ -44,8 +44,9 @@ Later, not built and not part of version 1: `GET /batches` (list of batches; Hom
 - A JSON body or multipart text field with an unknown field gives 422 `validation_error` (issue message `Unknown field`). Unknown query parameters are ignored.
 - Every response has `X-Request-Id`. Responses for signed-in users have `Cache-Control: no-store`. `GET /plans` and `GET /evaluation/summary` have `Cache-Control: public, max-age=300`.
 - CORS allows only the configured frontend origins, with credentials, for `GET POST PUT PATCH DELETE`.
-- Order of checks, unless an endpoint lists its own: 401 `unauthenticated`, 403 `forbidden` (role), 422 `validation_error`, 404 `not_found`, 409 state errors, 403 `plan_limit_reached`.
-- Public routes (no session): `GET /health`, `GET /plans`, `GET /evaluation/summary`, `POST /auth/sign-in`, `/auth/sign-up`, `/auth/reset`, `/auth/accept-invite`, `/auth/sign-out`. Every other route needs a session.
+- Every `POST`, `PUT`, `PATCH` and `DELETE` request must carry an `Origin` header equal to one allowed frontend origin (exact match). A missing, `null` or other `Origin` gives 403 `forbidden`, also on public routes such as sign-in and sign-out. `GET` is not checked. The CORS preflight (`OPTIONS`) is not checked: it is answered by the CORS rules above.
+- Order of checks, unless an endpoint lists its own: 403 `forbidden` for a bad `Origin` on a non-GET request, then 400 and 413 from the body parser, then 429 `rate_limited` (the four rate-limited auth routes only), 401 `unauthenticated`, 403 `forbidden` (role), 422 `validation_error`, 404 `not_found`, 409 state errors, 403 `plan_limit_reached`.
+- Public routes (no session): `GET /health`, `GET /plans`, `GET /evaluation/summary`, `POST /auth/sign-in`, `/auth/sign-up`, `/auth/reset`, `/auth/accept-invite`, `/auth/sign-out`. Every other route needs a session. The `Origin` check and the rate limits still apply to public routes.
 - Success status codes: `200` for every GET, PUT, PATCH, and for `POST /auth/sign-in`, `/auth/reset`, `/classifications/:id/decision`, `/agent-runs/:id/answer`, `/agent-runs/:id/retry`, pause, resume, bulk-approve. `201` for `POST /auth/sign-up`, `/auth/accept-invite`, `/classifications`, `/batches` and a new invite. `200` for an invite of an existing email. `204` for sign-out and both DELETEs.
 
 ## Error codes
@@ -58,7 +59,7 @@ All errors use `{ "error": { "code", "message", "details"? } }`. Codes are stabl
 | `invalid_invite`         | 400    | Invite token is unknown, used or expired (same message for all)                                                                   |
 | `unauthenticated`        | 401    | No session or expired session                                                                                                     |
 | `invalid_credentials`    | 401    | Wrong email or password (same message for both)                                                                                   |
-| `forbidden`              | 403    | Role not allowed, or `Origin` not allowed on a non-GET request                                                                    |
+| `forbidden`              | 403    | Role not allowed, or `Origin` missing or not allowed on a non-GET request                                                         |
 | `plan_limit_reached`     | 403    | See Limit errors                                                                                                                  |
 | `not_found`              | 404    | Unknown id, other workspace, expired record, unknown route or method                                                              |
 | `conflict`               | 409    | Generic state conflict                                                                                                            |
@@ -66,8 +67,8 @@ All errors use `{ "error": { "code", "message", "details"? } }`. Codes are stabl
 | `nothing_to_undo`        | 409    | Second undo in a row                                                                                                              |
 | `no_open_question`       | 409    | Answer sent but no question is open                                                                                               |
 | `email_taken`            | 409    | Sign-up or accept-invite with an existing email                                                                                   |
-| `last_admin`             | 409    | Removing or demoting the last admin                                                                                               |
-| `cannot_modify_self`     | 409    | Removing or demoting yourself                                                                                                     |
+| `last_admin`             | 409    | Removing or demoting the last admin when two admins act on each other at the same moment                                          |
+| `cannot_modify_self`     | 409    | Removing or demoting yourself, even when you are the last admin                                                                   |
 | `payload_too_large`      | 413    | JSON body over 100 KB or upload over 5 MB                                                                                         |
 | `unsupported_media_type` | 415    | Upload is not a CSV                                                                                                               |
 | `validation_error`       | 422    | Bad input                                                                                                                         |
@@ -273,10 +274,11 @@ Business rules the UI relies on: cannot remove or demote yourself or the last ad
 - `POST /auth/sign-up {name, email, password}` creates a user, a workspace (name `<name>'s workspace` cut to its first 80 characters and trimmed at the end, plan `free`, default destination `US_HTS`, default review rules) and an `admin` member with the same id as the user, signs the user in and returns 201 `{session}`. Email is trimmed and lowercased. Name is 1 to 100 characters. Password is 8 to 128 characters. An existing email gives 409 `email_taken` (this reveals that the email exists, accepted because there is no email verification).
 - `POST /auth/accept-invite {token, name, password}` checks a single-use invite token, creates the user with the invited member's id, makes the invited member `active` with that name, signs the user in and returns 201 `{session}`. Name and password follow the sign-up rules. A token lasts 7 days. A resend creates a new token and the old one stops working. A bad token gives 400 `invalid_invite`. An email that already has an account gives 409 `email_taken`.
 - `POST /auth/reset {email}` is demo mode: it always returns 200 `{ok:true}`, whether or not the email exists. No email is sent and there is no second step. The UI must say "Password reset is disabled in this demo".
-- `POST /auth/sign-out` returns 204, clears the cookie and works with no session.
+- `POST /auth/sign-out` returns 204 and deletes the session. It always sends a clearing cookie with the same name, `Path`, `SameSite`, `HttpOnly` and `Secure` attributes and an expired date, also when there was no session or the token was unknown.
 - `GET /me` returns `Me` and is used to restore a session. There is one workspace per user for now, so `workspaces` has one item and there is no switch endpoint. `PATCH /me {name}` returns `{name}`. Name is 1 to 100 characters after trimming.
-- Session cookie (target, closed in Phase 3): name `hs_session`, `HttpOnly`, `Secure`, lifetime 7 days (sliding). `SameSite=Lax` if the API is same-site through a frontend rewrite, `SameSite=None` otherwise. The frontend sends `credentials: "include"`. No token is ever put in a JSON body. Every non-GET request must carry an `Origin` header that matches an allowed frontend origin, otherwise 403 `forbidden`.
-- Target rate limits (the mechanism is decided in Phase 3): sign-in and reset 10 per 15 minutes per IP, creating a classification 30 per hour per user, every other route 300 per minute per user. Over the limit gives 429 `rate_limited`.
+- Session cookie `hs_session`: `HttpOnly`, `SameSite=Lax`, `Path=/`, no `Domain`, `Max-Age` 7 days, and `Secure` when the API runs in production (off in development and tests, so `http://localhost` works). The value is a random token and never appears in a JSON body. The expiry slides: the server moves it to 7 days from now, at most once every 5 minutes. The frontend reaches the API through a same-origin rewrite of `/api/*` on its own host, so the cookie is first-party. A cross-site cookie (`SameSite=None`) is not supported. The frontend sends `credentials: "include"`. The `Origin` check for non-GET requests is in Conventions.
+- Rate limits, per client IP, fixed window: `POST /auth/sign-in`, `/auth/sign-up`, `/auth/reset` and `/auth/accept-invite` each have their own counter of 10 requests per 15 minutes. Every attempt counts, success or failure. Over the limit gives 429 `rate_limited` before body validation (422) and before any credential check (401), with a `Retry-After` header in seconds and `details: { retryAfterSeconds }`. Later targets, not built yet: creating a classification 30 per hour per user, every other route 300 per minute per user.
+- Passwords: the length rules (sign-up and accept-invite 8 to 128, sign-in 1 to 128) count the password exactly as sent. No trimming and no composition rules.
 
 ## Members
 
@@ -284,6 +286,8 @@ Business rules the UI relies on: cannot remove or demote yourself or the last ad
 - An invite lasts 7 days. After that it stays `invited` and its token stops working (`invalid_invite`). An expired invite does not count toward `seatsUsed`. The admin can resend it, which issues a new token and makes it count again. A resend of an expired invite is refused with 403 `plan_limit_reached` (reason `seats`) when the plan has no free seat.
 - `DELETE /members/:id` on an active member deletes their sessions and their user account in one transaction. Their next request gets 401 `unauthenticated`, and the email can be used again for sign-up or an invite. Their classifications and audit entries stay, because `createdBy` and `actor` are copies of the name. On an invited member it deletes the invite, and the token stops working.
 - `lastActiveAt` is updated from the member's authenticated requests, at most once every 5 minutes. A new member gets it set at sign-up or when the invite is accepted.
+- Removing or demoting yourself gives 409 `cannot_modify_self`, also when you are the only admin. Any `PATCH` on your own member id gives `cannot_modify_self`. `last_admin` is reached only when two admins act on each other at the same moment: exactly one succeeds, the other gets `last_admin`.
+- A role change on an invited member is allowed. It applies when the invite is accepted and does not touch the token.
 
 ## Roles
 
@@ -442,7 +446,7 @@ Not part of the real API. `PUT /__mock/plan` with body `{plan: PlanId}` switches
 
 Changes the frontend makes after the backend works. Contract-level changes are made first.
 
-1. Real sign-in: send `credentials: "include"`, drop the mock session, and call `GET /me` to restore the session after a reload (no frontend caller yet).
+1. Real sign-in: send `credentials: "include"`, drop the mock session, and call `GET /me` to restore the session after a reload (no frontend caller yet). In production the API calls use a relative base URL through the rewrite, see item 17.
 2. Handle `unauthenticated` (401): clear the session and go to sign-in. Handle `forbidden` and `rate_limited` (use `Retry-After`). Other codes keep the generic messages.
 3. Reset page: change "We'll send a reset link to your work email." and "If that email matches a workspace, we've sent a reset link." to say password reset is disabled in this demo.
 4. Invite: show the invite link built from `Member.inviteToken` (shown once), and add an accept-invite page that calls `POST /auth/accept-invite`.
@@ -458,4 +462,7 @@ Changes the frontend makes after the backend works. Contract-level changes are m
 14. MSW mocks follow the error code table and keep `PUT /__mock/plan`.
 15. Still without a frontend caller: `GET /export/classifications` (no button and no mock, so the columns are a proposal), `GET /me` and `GET /evaluation/summary`.
 16. Members and ids (contract version 3): removing an active member deletes their account and sessions, so the confirm text should say so. An expired invite stays `invited`, so keep "Resend invite" for every invited member. `seatsUsed` no longer counts expired invites. `lastActiveAt` can be up to 5 minutes old. The workspace name made at sign-up can be cut to 80 characters. `createdBy` is a display name: check that no code compares it with `userId`.
-17. Copy this file to the frontend repo and keep the version number the same in both.
+17. Same-origin rewrite (contract version 4): add a rewrite of `/api/*` to the API on the frontend host (Vercel rewrites) and use the relative base URL `/api/v1` in production. In development, `http://localhost:3000/api/v1` works because localhost ports are the same site.
+18. Rate limits: `POST /auth/sign-in`, `/auth/sign-up`, `/auth/reset` and `/auth/accept-invite` return 429 with `Retry-After`. Show the wait time on those four forms.
+19. Send the password exactly as typed, with no trimming. Removing or demoting yourself, even as the only admin, returns `cannot_modify_self`: handle it with the existing message.
+20. Copy this file to the frontend repo and keep the version number the same in both.

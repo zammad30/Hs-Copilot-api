@@ -25,6 +25,7 @@ describe("envSchema defaults", () => {
         port: 3000,
         corsOrigins: [],
         database: { url: DB_URL, poolMax: 5, connectionTimeoutMs: 10000, idleTimeoutMs: 10000 },
+        passwordHash: { logN: 17 },
       },
     });
   });
@@ -38,6 +39,7 @@ describe("envSchema defaults", () => {
         DATABASE_POOL_MAX: "",
         DATABASE_CONNECTION_TIMEOUT_MS: "",
         DATABASE_IDLE_TIMEOUT_MS: "",
+        PASSWORD_HASH_LOG_N: "",
         ...DB,
       }),
     ).toMatchObject({
@@ -47,6 +49,7 @@ describe("envSchema defaults", () => {
         port: 3000,
         corsOrigins: [],
         database: { poolMax: 5, connectionTimeoutMs: 10000, idleTimeoutMs: 10000 },
+        passwordHash: { logN: 17 },
       },
     });
   });
@@ -173,6 +176,41 @@ describe("database pool settings", () => {
     for (const value of rejected ?? []) {
       expect(failedVariables({ ...DB, [String(name)]: value })).toEqual([name]);
     }
+  });
+});
+
+describe("PASSWORD_HASH_LOG_N", () => {
+  it.each(["10", "15", "17", "18"])("accepts %s", (value) => {
+    expect(parse({ ...DB, PASSWORD_HASH_LOG_N: value })).toMatchObject({
+      success: true,
+      data: { passwordHash: { logN: Number(value) } },
+    });
+  });
+
+  it.each(["9", "19", "0", "-1", "x", "17.5", " 17", "1e1"])("rejects %s", (value) => {
+    expect(failedVariables({ ...DB, PASSWORD_HASH_LOG_N: value })).toEqual(["PASSWORD_HASH_LOG_N"]);
+  });
+
+  it.each(["10", "14"])("rejects %s in production", (value) => {
+    expect(
+      failedVariables({
+        NODE_ENV: "production",
+        CORS_ORIGINS: "https://a.test",
+        DATABASE_URL: PROD_DB_URL,
+        PASSWORD_HASH_LOG_N: value,
+      }),
+    ).toEqual(["PASSWORD_HASH_LOG_N"]);
+  });
+
+  it.each(["15", "17", "18"])("accepts %s in production", (value) => {
+    expect(
+      parse({
+        NODE_ENV: "production",
+        CORS_ORIGINS: "https://a.test",
+        DATABASE_URL: PROD_DB_URL,
+        PASSWORD_HASH_LOG_N: value,
+      }).success,
+    ).toBe(true);
   });
 });
 

@@ -5,8 +5,9 @@ import type { Database } from "../../src/database/database.tokens.js";
 
 export type FakeExecute = () => Promise<unknown>;
 
-// Stands in for DatabaseModule until the Docker test database exists (task 2e).
-// Only execute is faked, which is all the health ping uses.
+// Stands in for DatabaseModule in tests that do not need a real database. Tests
+// that do use createTestDatabase(). Only execute is faked, which is all the
+// health ping uses.
 @Module({})
 export class FakeDatabaseModule {
   static forTest(execute: FakeExecute = () => Promise.resolve([])): DynamicModule {
