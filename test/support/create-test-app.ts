@@ -1,9 +1,11 @@
 import type { Type } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { createApp } from "../../src/app.factory.js";
+import { Clock } from "../../src/common/time/clock.js";
 import { loadEnv } from "../../src/config/load-env.js";
 import { FakeDatabaseModule } from "./fake-database.module.js";
 import type { FakeExecute } from "./fake-database.module.js";
+import type { FakeClock } from "./fake-clock.js";
 
 export const TEST_DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 
@@ -14,6 +16,11 @@ export interface TestAppOptions {
   // The URL of a database from createTestDatabase(). When set, the app uses the
   // real DatabaseModule against it. When not set, the database is a fake.
   databaseUrl?: string;
+  // TRUST_PROXY_HOPS. Default 0.
+  trustProxyHops?: number;
+  // Takes over the time of the app's Clock. The app must have a module that
+  // imports ClockModule, otherwise there is no Clock to take over.
+  clock?: FakeClock;
 }
 
 // Same factory as main.ts. The config goes through the real env schema too.
@@ -22,12 +29,18 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<NestE
     NODE_ENV: "test",
     CORS_ORIGINS: (options.corsOrigins ?? []).join(","),
     DATABASE_URL: options.databaseUrl ?? TEST_DATABASE_URL,
+    TRUST_PROXY_HOPS: String(options.trustProxyHops ?? 0),
   });
-  return createApp(config, {
+  const app = await createApp(config, {
     extraModules: options.extraModules,
     databaseModuleForTests:
       options.databaseUrl === undefined
         ? FakeDatabaseModule.forTest(options.databaseExecute)
         : undefined,
   });
+  const fakeClock = options.clock;
+  if (fakeClock !== undefined) {
+    vi.spyOn(app.get(Clock, { strict: false }), "now").mockImplementation(() => fakeClock.now());
+  }
+  return app;
 }
