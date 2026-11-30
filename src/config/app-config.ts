@@ -21,6 +21,9 @@ export interface AppConfig {
   readonly corsOrigins: readonly string[];
   readonly database: DatabaseConfig;
   readonly passwordHash: PasswordHashConfig;
+  // Number of proxies in front of the API, applied as Express "trust proxy".
+  // 0 means the socket address is the client, X-Forwarded-For is ignored.
+  readonly trustProxyHops: number;
 }
 
 export const APP_CONFIG = Symbol("APP_CONFIG");

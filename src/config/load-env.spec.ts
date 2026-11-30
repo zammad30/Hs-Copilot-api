@@ -35,7 +35,18 @@ describe("loadEnv", () => {
         idleTimeoutMs: 10000,
       },
       passwordHash: { logN: 17 },
+      trustProxyHops: 0,
     });
+  });
+
+  it("reads TRUST_PROXY_HOPS", () => {
+    expect(loadEnv({ DATABASE_URL: DB_URL, TRUST_PROXY_HOPS: "2" }).trustProxyHops).toBe(2);
+  });
+
+  it("names the TRUST_PROXY_HOPS rule without echoing the value", () => {
+    const error = catchConfigError({ DATABASE_URL: DB_URL, TRUST_PROXY_HOPS: "hops-secret-9" });
+    expect(error.message).toContain("TRUST_PROXY_HOPS: must be an integer from 0 to 10");
+    expect(error.message).not.toContain("hops-secret");
   });
 
   it("reads the password hash cost", () => {

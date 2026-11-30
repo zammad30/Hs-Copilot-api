@@ -26,6 +26,7 @@ describe("envSchema defaults", () => {
         corsOrigins: [],
         database: { url: DB_URL, poolMax: 5, connectionTimeoutMs: 10000, idleTimeoutMs: 10000 },
         passwordHash: { logN: 17 },
+        trustProxyHops: 0,
       },
     });
   });
@@ -40,6 +41,7 @@ describe("envSchema defaults", () => {
         DATABASE_CONNECTION_TIMEOUT_MS: "",
         DATABASE_IDLE_TIMEOUT_MS: "",
         PASSWORD_HASH_LOG_N: "",
+        TRUST_PROXY_HOPS: "",
         ...DB,
       }),
     ).toMatchObject({
@@ -50,6 +52,7 @@ describe("envSchema defaults", () => {
         corsOrigins: [],
         database: { poolMax: 5, connectionTimeoutMs: 10000, idleTimeoutMs: 10000 },
         passwordHash: { logN: 17 },
+        trustProxyHops: 0,
       },
     });
   });
@@ -211,6 +214,19 @@ describe("PASSWORD_HASH_LOG_N", () => {
         PASSWORD_HASH_LOG_N: value,
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("TRUST_PROXY_HOPS", () => {
+  it.each(["0", "1", "10"])("accepts %s", (value) => {
+    expect(parse({ ...DB, TRUST_PROXY_HOPS: value })).toMatchObject({
+      success: true,
+      data: { trustProxyHops: Number(value) },
+    });
+  });
+
+  it.each(["-1", "11", "1.5", "x", " 1", "1e1", "99999999999999999999"])("rejects %s", (value) => {
+    expect(failedVariables({ ...DB, TRUST_PROXY_HOPS: value })).toEqual(["TRUST_PROXY_HOPS"]);
   });
 });
 

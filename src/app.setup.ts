@@ -15,6 +15,10 @@ export const JSON_BODY_LIMIT = "100kb";
 // function, to build an app.
 export function configureApp(app: NestExpressApplication, config: AppConfig): void {
   app.disable("x-powered-by");
+  // Decides what req.ip is: the socket address at 0, or the address N proxies
+  // back from the right of X-Forwarded-For. A count that is too high lets a
+  // client choose its own address (docs/deploy-checklist.md).
+  app.set("trust proxy", config.trustProxyHops);
   app.setGlobalPrefix(GLOBAL_PREFIX);
   app.use(requestIdMiddleware);
   app.use(noStoreMiddleware);

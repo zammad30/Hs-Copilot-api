@@ -34,5 +34,6 @@ export function loadEnv(raw: NodeJS.ProcessEnv): AppConfig {
     corsOrigins: Object.freeze([...result.data.corsOrigins]),
     database: Object.freeze({ ...result.data.database }),
     passwordHash: Object.freeze({ ...result.data.passwordHash }),
+    trustProxyHops: result.data.trustProxyHops,
   });
 }

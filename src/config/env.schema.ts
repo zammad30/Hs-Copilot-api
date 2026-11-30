@@ -100,6 +100,7 @@ export const envSchema = z
       PASSWORD_HASH_LOG_N_MAX,
       String(PASSWORD_HASH_LOG_N_DEFAULT),
     ),
+    TRUST_PROXY_HOPS: boundedIntSchema("must be an integer from 0 to 10", 0, 10, "0"),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") {
@@ -146,4 +147,5 @@ export const envSchema = z
       idleTimeoutMs: env.DATABASE_IDLE_TIMEOUT_MS,
     },
     passwordHash: { logN: env.PASSWORD_HASH_LOG_N },
+    trustProxyHops: env.TRUST_PROXY_HOPS,
   }));
