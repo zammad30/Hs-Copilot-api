@@ -40,6 +40,8 @@ One small task at a time. Never more than one module or one concern per task.
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
 | 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
 
+Phase 9 starts with docs/deploy-checklist.md: everything the docs mark as not verified until deploy.
+
 ### Phase 2 tasks
 
 Each task is planned first, and I approve every new dependency one by one at its task.
@@ -63,6 +65,7 @@ Each task is planned first. No new dependency is expected in Phase 3. The one ne
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 3a   | Docs only: contract version 4, decisions, architecture, workflow, CLAUDE.md                                                                                                                                                    |
 | 3b   | Plumbing: `Clock`, `TransactionRunner`, `AppError` headers and `Retry-After` in the filter                                                                                                                                     |
+| 3b2  | Rule `database-imports` in `scripts/check-rules.mjs` (only repositories import the database), and `docs/deploy-checklist.md`                                                                                                   |
 | 3c   | `PasswordHasher` (scrypt, PHC string, NFKC, at most 2 at once). No routes                                                                                                                                                      |
 | 3d   | Rate limit: migration, service, guard, 429 e2e, `TRUST_PROXY_HOPS`. Decides how "429 before 401" is guaranteed (one composed guard or middleware, since `APP_GUARD` order across modules depends on import order), with a test |
 | 3e   | Origin check and cookie reader and writer                                                                                                                                                                                      |
