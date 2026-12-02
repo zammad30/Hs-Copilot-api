@@ -390,20 +390,413 @@ describe("GET /members (e2e)", () => {
     expect(mine.body).toEqual(EXPECTED_LIST);
   });
 
-  it("does not add routes for a single member: PATCH and DELETE still answer 404", async () => {
-    const patch = await testRequest(app)
-      .patch(`${MEMBERS}/${IDS.bob}`)
-      .set("Cookie", admin.cookie)
-      .send({ role: "analyst" });
+  it("does not add a DELETE route yet: it still answers 404", async () => {
     const remove = await testRequest(app)
       .delete(`${MEMBERS}/${IDS.bob}`)
       .set("Cookie", admin.cookie);
 
-    for (const response of [patch, remove]) {
-      expect(response.status).toBe(404);
-      expect(response.body.error.code).toBe("not_found");
+    expect(remove.status).toBe(404);
+    expect(remove.body.error.code).toBe("not_found");
+    const stored = await database.pool.query("SELECT id FROM members WHERE id = $1", [IDS.bob]);
+    expect(stored.rows).toHaveLength(1);
+  });
+
+  describe("PATCH /members/:id", () => {
+    const UNKNOWN_ID = "11111111-1111-4111-8111-111111111111";
+
+    function patch(memberId: string, body: unknown, cookie: string): request.Test {
+      return testRequest(app)
+        .patch(`${MEMBERS}/${memberId}`)
+        .set("Cookie", cookie)
+        .send(body as object);
     }
-    const stored = await database.pool.query("SELECT role FROM members WHERE id = $1", [IDS.bob]);
-    expect(stored.rows).toEqual([{ role: "reviewer" }]);
+
+    async function memberRow(memberId: string): Promise<Record<string, unknown>> {
+      const result = await database.pool.query<Record<string, unknown>>(
+        "SELECT * FROM members WHERE id = $1",
+        [memberId],
+      );
+      const row = result.rows[0];
+      if (row === undefined) {
+        throw new Error("no such member row");
+      }
+      return row;
+    }
+
+    async function roleOf(memberId: string): Promise<unknown> {
+      return (await memberRow(memberId))["role"];
+    }
+
+    async function signUpSecondWorkspace(): Promise<{ cookie: string; userId: string }> {
+      const signUp = await testRequest(app)
+        .post(SIGN_UP)
+        .send({ name: "Bea Park", email: "bea@example.test", password: "correct horse battery" });
+      expect(signUp.status).toBe(201);
+      const setCookie: unknown = signUp.headers["set-cookie"];
+      const cookie = (Array.isArray(setCookie) ? String(setCookie[0]) : "").split(";")[0] ?? "";
+      return { cookie, userId: signUp.body.session.userId };
+    }
+
+    async function secondAdmin(name: string): Promise<SignedInUser> {
+      return createSignedInUser(database, {
+        now: clock.now(),
+        workspaceId: admin.workspaceId,
+        role: "admin",
+        name,
+        email: `${name.toLowerCase()}@example.test`,
+      });
+    }
+
+    async function waitForLockWaiters(expected: number): Promise<void> {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const result = await database.pool.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        if (result.rows[0]?.waiting === expected) {
+          return;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      throw new Error(`Expected ${expected} requests to wait for the workspace lock`);
+    }
+
+    // Makes two requests overlap for sure. A test client holds the workspace row
+    // lock the last-admin trigger needs, both requests are sent, and only when
+    // both are waiting for that lock (seen in pg_stat_activity) is it released.
+    // One of them then commits first and the other re-reads after it.
+    async function runWhileWorkspaceLocked(
+      workspaceId: string,
+      calls: request.Test[],
+    ): Promise<request.Response[]> {
+      const blocker = await database.pool.connect();
+      try {
+        await blocker.query("BEGIN");
+        await blocker.query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE", [
+          workspaceId,
+        ]);
+        const responses = Promise.all(calls);
+        await waitForLockWaiters(calls.length);
+        await blocker.query("ROLLBACK");
+        return await responses;
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+    }
+
+    it("changes the role and returns the Member", async () => {
+      const before = await memberRow(IDS.bob);
+
+      const response = await patch(IDS.bob, { role: "analyst" }, admin.cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: IDS.bob,
+        name: "bob",
+        email: "bob@example.test",
+        role: "analyst",
+        status: "active",
+        lastActiveAt: START,
+      });
+      expect(JSON.stringify(response.body).toLowerCase()).not.toContain("invitetoken");
+      expect(await memberRow(IDS.bob)).toEqual({
+        ...before,
+        role: "analyst",
+        updated_at: new Date(START),
+      });
+    });
+
+    it("lets every role value through the schema", async () => {
+      for (const role of ["admin", "reviewer", "analyst"] as const) {
+        const response = await patch(IDS.apples, { role }, admin.cookie);
+
+        expect(response.status).toBe(200);
+        expect(response.body.role).toBe(role);
+      }
+    });
+
+    it.each([
+      ["reviewer", () => reviewer],
+      ["analyst", () => analyst],
+    ])("answers 403 for a %s and changes nothing", async (_role, who) => {
+      const response = await patch(IDS.apples, { role: "admin" }, who().cookie);
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe("forbidden");
+      expect(await roleOf(IDS.apples)).toBe("reviewer");
+    });
+
+    it("answers 401 without a session", async () => {
+      const response = await testRequest(app)
+        .patch(`${MEMBERS}/${IDS.apples}`)
+        .send({ role: "admin" });
+
+      expect(response.status).toBe(401);
+      expect(response.body.error.code).toBe("unauthenticated");
+      expect(await roleOf(IDS.apples)).toBe("reviewer");
+    });
+
+    it("answers 403 without an Origin header", async () => {
+      const response = await request(app.getHttpServer())
+        .patch(`${MEMBERS}/${IDS.apples}`)
+        .set("Cookie", admin.cookie)
+        .send({ role: "admin" });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe("forbidden");
+      expect(await roleOf(IDS.apples)).toBe("reviewer");
+    });
+
+    it.each([
+      ["an unknown field", { role: "analyst", extra: 1 }, "extra", "Unknown field"],
+      ["a role that does not exist", { role: "owner" }, "role", undefined],
+      ["no role", {}, "role", undefined],
+      ["a role that is not a string", { role: 3 }, "role", undefined],
+      ["a status field", { role: "analyst", status: "active" }, "status", "Unknown field"],
+    ])("answers 422 for %s", async (_name, body, path, message) => {
+      const response = await patch(IDS.apples, body, admin.cookie);
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe("validation_error");
+      const issues: { path: string; message: string }[] = response.body.error.details.issues;
+      expect(issues.map((issue) => issue.path)).toEqual([path]);
+      if (message !== undefined) {
+        expect(issues[0]?.message).toBe(message);
+      }
+      expect(await roleOf(IDS.apples)).toBe("reviewer");
+    });
+
+    it("answers 400 for a body that is not JSON content", async () => {
+      const response = await testRequest(app)
+        .patch(`${MEMBERS}/${IDS.apples}`)
+        .set("Cookie", admin.cookie)
+        .set("Content-Type", "text/plain")
+        .send("role=admin");
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("bad_request");
+    });
+
+    it.each([
+      ["an unknown id", UNKNOWN_ID],
+      ["a malformed id", "not-a-uuid"],
+      ["a number", "12345"],
+    ])("answers 404 for %s", async (_name, memberId) => {
+      const response = await patch(memberId, { role: "admin" }, admin.cookie);
+
+      expect(response.status).toBe(404);
+      expect(response.body.error).toEqual({ code: "not_found", message: "Resource not found" });
+    });
+
+    it("answers 404 for the uppercase form of a real id, and 200 for the lowercase form", async () => {
+      // The id needs hex letters, otherwise its uppercase form is the same string.
+      const lettered = "abcdefab-cdef-4abc-8abc-abcdefabcdef";
+      await createInvitedMember(database, {
+        workspaceId: admin.workspaceId,
+        email: "lettered@example.test",
+        id: lettered,
+        now: clock.now(),
+      });
+
+      const upper = await patch(lettered.toUpperCase(), { role: "reviewer" }, admin.cookie);
+      const lower = await patch(lettered, { role: "reviewer" }, admin.cookie);
+
+      expect(upper.status).toBe(404);
+      expect(upper.body.error.code).toBe("not_found");
+      expect(lower.status).toBe(200);
+    });
+
+    it("answers 404 for a member of another workspace, in both directions", async () => {
+      const other = await signUpSecondWorkspace();
+
+      const intoOther = await patch(other.userId, { role: "analyst" }, admin.cookie);
+      const intoMine = await patch(IDS.apples, { role: "admin" }, other.cookie);
+
+      expect(intoOther.status).toBe(404);
+      expect(intoOther.body.error.code).toBe("not_found");
+      expect(intoMine.status).toBe(404);
+      expect(intoMine.body.error.code).toBe("not_found");
+      expect(await roleOf(other.userId)).toBe("admin");
+      expect(await roleOf(IDS.apples)).toBe("reviewer");
+    });
+
+    it("answers 409 cannot_modify_self for your own id, with a new or the same role", async () => {
+      for (const role of ["admin", "reviewer", "analyst"] as const) {
+        const response = await patch(IDS.mina, { role }, admin.cookie);
+
+        expect(response.status).toBe(409);
+        expect(response.body.error.code).toBe("cannot_modify_self");
+      }
+      expect(await roleOf(IDS.mina)).toBe("admin");
+    });
+
+    it("answers 409 cannot_modify_self for the only admin of a workspace", async () => {
+      const other = await signUpSecondWorkspace();
+
+      const demote = await patch(other.userId, { role: "reviewer" }, other.cookie);
+      const same = await patch(other.userId, { role: "admin" }, other.cookie);
+
+      for (const response of [demote, same]) {
+        expect(response.status).toBe(409);
+        expect(response.body.error.code).toBe("cannot_modify_self");
+      }
+      expect(await roleOf(other.userId)).toBe("admin");
+    });
+
+    it("answers 200 and writes nothing when the role is already the same", async () => {
+      const before = await memberRow(IDS.apples);
+
+      const response = await patch(IDS.apples, { role: "reviewer" }, admin.cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: IDS.apples,
+        name: "10 apples",
+        email: "apples@example.test",
+        role: "reviewer",
+        status: "active",
+        lastActiveAt: "2026-03-01T11:00:00.001Z",
+      });
+      expect(await memberRow(IDS.apples)).toEqual(before);
+    });
+
+    it("applies a promotion at the next request with the same cookie", async () => {
+      const before = await patch(IDS.apples, { role: "analyst" }, reviewer.cookie);
+      expect(before.status).toBe(403);
+
+      const promote = await patch(IDS.bob, { role: "admin" }, admin.cookie);
+      expect(promote.status).toBe(200);
+
+      const after = await patch(IDS.apples, { role: "analyst" }, reviewer.cookie);
+      expect(after.status).toBe(200);
+      expect(after.body.role).toBe("analyst");
+    });
+
+    it("applies a demotion at the next request with the same cookie", async () => {
+      const dee = await secondAdmin("Dee");
+      const before = await patch(IDS.apples, { role: "analyst" }, dee.cookie);
+      expect(before.status).toBe(200);
+
+      const demote = await patch(dee.userId, { role: "reviewer" }, admin.cookie);
+      expect(demote.status).toBe(200);
+
+      const after = await patch(IDS.apples, { role: "reviewer" }, dee.cookie);
+      expect(after.status).toBe(403);
+      expect(after.body.error.code).toBe("forbidden");
+      expect((await list(dee.cookie)).status).toBe(200);
+    });
+
+    it("changes the role of an invited member and keeps the token hash and expiry", async () => {
+      const before = await memberRow(IDS.carol);
+
+      const response = await patch(IDS.carol, { role: "reviewer" }, admin.cookie);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        id: IDS.carol,
+        name: "carol@example.test",
+        email: "carol@example.test",
+        role: "reviewer",
+        status: "invited",
+      });
+      expect(response.body).not.toHaveProperty("lastActiveAt");
+      expect(JSON.stringify(response.body).toLowerCase()).not.toContain("invitetoken");
+      const after = await memberRow(IDS.carol);
+      expect(after["invite_token_hash"]).toBe(before["invite_token_hash"]);
+      expect(after["invite_expires_at"]).toEqual(before["invite_expires_at"]);
+      expect(after["status"]).toBe("invited");
+      expect(after["role"]).toBe("reviewer");
+      expect(after["last_active_at"]).toBeNull();
+    });
+
+    it("answers 422 before 404 when both the body and the id are bad", async () => {
+      const response = await patch("not-a-uuid", { role: "owner" }, admin.cookie);
+
+      expect(response.status).toBe(422);
+      expect(response.body.error.code).toBe("validation_error");
+    });
+
+    it("answers 404 for a malformed id with a good body", async () => {
+      const response = await patch("not-a-uuid", { role: "admin" }, admin.cookie);
+
+      expect(response.status).toBe(404);
+    });
+
+    it("answers 403 before 422 and 404 for a reviewer with a bad body and a bad id", async () => {
+      const response = await patch("not-a-uuid", { role: "owner" }, reviewer.cookie);
+
+      expect(response.status).toBe(403);
+    });
+
+    it("answers 422 before 409 for your own id with a bad body", async () => {
+      const response = await patch(IDS.mina, { role: "owner" }, admin.cookie);
+
+      expect(response.status).toBe(422);
+    });
+
+    it(
+      "lets exactly one of two admins demote each other at the same moment",
+      async () => {
+        // Only Mina and Dee are admins now.
+        await database.pool.query("UPDATE members SET role = 'reviewer' WHERE id = $1", [IDS.zoe]);
+        const dee = await secondAdmin("Dee");
+
+        const [minaDemotesDee, deeDemotesMina] = await runWhileWorkspaceLocked(admin.workspaceId, [
+          patch(dee.userId, { role: "reviewer" }, admin.cookie),
+          patch(admin.userId, { role: "reviewer" }, dee.cookie),
+        ]);
+
+        if (minaDemotesDee === undefined || deeDemotesMina === undefined) {
+          throw new Error("expected two responses");
+        }
+        expect([minaDemotesDee.status, deeDemotesMina.status].sort((a, b) => a - b)).toEqual([
+          200, 409,
+        ]);
+        const loser = minaDemotesDee.status === 409 ? minaDemotesDee : deeDemotesMina;
+        expect(loser.body.error.code).toBe("last_admin");
+        // The loser's target is still an admin, the winner's target is not.
+        const winnerTarget = minaDemotesDee.status === 200 ? dee.userId : admin.userId;
+        const loserTarget = minaDemotesDee.status === 200 ? admin.userId : dee.userId;
+        expect(await roleOf(winnerTarget)).toBe("reviewer");
+        expect(await roleOf(loserTarget)).toBe("admin");
+        const admins = await database.pool.query(
+          "SELECT id FROM members WHERE workspace_id = $1 AND role = 'admin' AND status = 'active'",
+          [admin.workspaceId],
+        );
+        expect(admins.rows).toHaveLength(1);
+        // Nothing else was touched: both users and both sessions are still there.
+        const users = await database.pool.query("SELECT id FROM users WHERE id = ANY($1)", [
+          [dee.userId, admin.userId],
+        ]);
+        const sessions = await database.pool.query("SELECT id FROM sessions WHERE id = ANY($1)", [
+          [dee.sessionId, admin.sessionId],
+        ]);
+        expect(users.rows).toHaveLength(2);
+        expect(sessions.rows).toHaveLength(2);
+      },
+      DATABASE_TEST_TIMEOUT_MS,
+    );
+
+    it(
+      "lets both demotions through while a third admin remains",
+      async () => {
+        const dee = await secondAdmin("Dee");
+        // Mina, Dee and zoe are admins.
+
+        const responses = await runWhileWorkspaceLocked(admin.workspaceId, [
+          patch(dee.userId, { role: "reviewer" }, admin.cookie),
+          patch(admin.userId, { role: "reviewer" }, dee.cookie),
+        ]);
+
+        expect(responses.map((response) => response.status)).toEqual([200, 200]);
+        const admins = await database.pool.query<{ id: string }>(
+          "SELECT id FROM members WHERE workspace_id = $1 AND role = 'admin' AND status = 'active'",
+          [admin.workspaceId],
+        );
+        expect(admins.rows.map((row) => row.id)).toEqual([IDS.zoe]);
+      },
+      DATABASE_TEST_TIMEOUT_MS,
+    );
   });
 });

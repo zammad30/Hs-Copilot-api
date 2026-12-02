@@ -94,6 +94,65 @@ export class MemberRepository {
     }));
   }
 
+  // One member of the workspace, or undefined for an unknown id and for an id of
+  // another workspace (the caller answers 404 for both). With lock the members
+  // row is locked FOR UPDATE until the transaction ends, so a change of the same
+  // row (a role change now, accept-invite in task 3l) waits for it. The lock is
+  // on members only: the users side of the left join can be null, and Postgres
+  // does not allow a row lock there.
+  async findById(
+    workspaceId: WorkspaceId,
+    memberId: string,
+    options: { readonly lock: boolean },
+    tx?: Transaction,
+  ): Promise<MemberRow | undefined> {
+    const query = executorOf(this.db, tx)
+      .select({
+        id: members.id,
+        name: sql<string>`coalesce(${users.name}, ${members.email})`,
+        email: members.email,
+        role: members.role,
+        status: members.status,
+        lastActiveAt: members.lastActiveAt,
+      })
+      .from(members)
+      .leftJoin(users, and(eq(users.workspaceId, members.workspaceId), eq(users.id, members.id)))
+      .where(and(eq(members.workspaceId, workspaceId), eq(members.id, memberId)))
+      .limit(1);
+    const rows = await (options.lock ? query.for("update", { of: members }) : query);
+    const row = rows[0];
+    if (row === undefined) {
+      return undefined;
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: toRole(row.role),
+      status: toStatus(row.status),
+      lastActiveAt: row.lastActiveAt,
+    };
+  }
+
+  // Sets role and updated_at of one member and nothing else: an invite token and
+  // its expiry stay as they are (contract, Members). The last-admin trigger can
+  // refuse a demotion (SQLSTATE HS001), the service maps that. Returns the rows
+  // changed.
+  async updateRole(
+    workspaceId: WorkspaceId,
+    memberId: string,
+    role: Role,
+    now: Date,
+    tx?: Transaction,
+  ): Promise<number> {
+    const changed = await executorOf(this.db, tx)
+      .update(members)
+      .set({ role, updatedAt: now })
+      .where(and(eq(members.workspaceId, workspaceId), eq(members.id, memberId)))
+      .returning({ id: members.id });
+    return changed.length;
+  }
+
   // Every member of the workspace, invited ones included (same set as listPage).
   async count(workspaceId: WorkspaceId, tx?: Transaction): Promise<number> {
     const rows = await executorOf(this.db, tx)

@@ -1,6 +1,10 @@
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import { openTransaction } from "../../database/transaction.js";
 import type { Database } from "../../database/database.tokens.js";
+import type { AuthenticatedUser } from "../../common/http/request-user.js";
+import type { Clock } from "../../common/time/clock.js";
+import type { TransactionRunner } from "../../database/transaction-runner.js";
+import { AppError } from "../../common/errors/app-error.js";
 import { MembersService } from "./members.service.js";
 import type { MemberRepository, MemberRow } from "./members.repository.js";
 
@@ -8,10 +12,31 @@ const WORKSPACE_ID = parseWorkspaceId("0c2f6a52-6f1d-4d1c-8d55-6a3f1f0c9b22");
 const MEMBER_ID = "7b0f3f3e-7a43-4c58-9f7c-0d1a5b1f2c11";
 const NOW = new Date("2026-03-01T12:00:00.000Z");
 
+// A runner that runs the work at once with an open handle, and records when the
+// work has ended, so a test can tell whether an error was mapped after it.
+function fakeRunner() {
+  const tx = openTransaction({} as Database);
+  const events: string[] = [];
+  const run = vi.fn(async (work: (transaction: typeof tx) => Promise<unknown>) => {
+    try {
+      return await work(tx);
+    } finally {
+      events.push("run-ended");
+    }
+  });
+  return { runner: { run } as unknown as TransactionRunner, run, tx, events };
+}
+
+const CLOCK = { now: () => NOW } as unknown as Clock;
+
+function serviceOf(repository: object, runner: TransactionRunner = fakeRunner().runner) {
+  return new MembersService(repository as unknown as MemberRepository, runner, CLOCK);
+}
+
 describe("MembersService", () => {
   it("creates the first member as an admin with the given time", async () => {
     const insertActive = vi.fn().mockResolvedValue(undefined);
-    const service = new MembersService({ insertActive } as unknown as MemberRepository);
+    const service = serviceOf({ insertActive });
     const tx = openTransaction({} as Database);
 
     await service.createFirstAdmin(
@@ -52,7 +77,7 @@ describe("MembersService", () => {
     function serviceWith(total: number, rows: MemberRow[] = ROWS) {
       const count = vi.fn().mockResolvedValue(total);
       const listPage = vi.fn().mockResolvedValue(rows);
-      const service = new MembersService({ count, listPage } as unknown as MemberRepository);
+      const service = serviceOf({ count, listPage });
       return { service, count, listPage };
     }
 
@@ -137,19 +162,164 @@ describe("MembersService", () => {
 
     it("lets a repository failure through unchanged", async () => {
       const failure = new Error("count failed");
-      const service = new MembersService({
-        count: vi.fn().mockRejectedValue(failure),
-      } as unknown as MemberRepository);
+      const service = serviceOf({ count: vi.fn().mockRejectedValue(failure) });
 
       await expect(service.list(WORKSPACE_ID, { page: 1, pageSize: 20 })).rejects.toBe(failure);
     });
   });
 
+  describe("changeRole", () => {
+    const ACTOR_ID = "5a1c9d3e-2b4f-4c6a-8e7d-9f0a1b2c3d4e";
+    const TARGET_ID = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
+    const ACTOR: AuthenticatedUser = {
+      userId: ACTOR_ID,
+      workspaceId: WORKSPACE_ID,
+      email: "mina@example.test",
+      name: "Mina Lee",
+      role: "admin",
+      workspaceName: "Mina's workspace",
+    };
+    const TARGET: MemberRow = {
+      id: TARGET_ID,
+      name: "Ravi Rao",
+      email: "ravi@example.test",
+      role: "reviewer",
+      status: "active",
+      lastActiveAt: new Date("2026-03-01T11:00:00.000Z"),
+    };
+
+    function setup(overrides: Record<string, unknown> = {}) {
+      const findById = vi.fn().mockResolvedValue(TARGET);
+      const updateRole = vi.fn().mockResolvedValue(1);
+      const harness = fakeRunner();
+      const service = serviceOf({ findById, updateRole, ...overrides }, harness.runner);
+      return { service, findById, updateRole, ...harness };
+    }
+
+    function hs001(): Error {
+      return Object.assign(new Error("last_admin"), { code: "HS001" });
+    }
+
+    it.each(["not-a-uuid", "", TARGET_ID.toUpperCase()])(
+      "answers 404 for the id %j without a transaction or a query",
+      async (memberId) => {
+        const { service, findById, run } = setup();
+
+        await expect(service.changeRole(ACTOR, memberId, "analyst")).rejects.toMatchObject({
+          status: 404,
+          code: "not_found",
+        });
+
+        expect(run).not.toHaveBeenCalled();
+        expect(findById).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses your own id before any repository call or transaction", async () => {
+      const { service, findById, updateRole, run } = setup();
+
+      await expect(service.changeRole(ACTOR, ACTOR_ID, "admin")).rejects.toMatchObject({
+        status: 409,
+        code: "cannot_modify_self",
+      });
+      await expect(service.changeRole(ACTOR, ACTOR_ID, "analyst")).rejects.toMatchObject({
+        code: "cannot_modify_self",
+      });
+
+      expect(run).not.toHaveBeenCalled();
+      expect(findById).not.toHaveBeenCalled();
+      expect(updateRole).not.toHaveBeenCalled();
+    });
+
+    it("locks the row of this workspace inside the transaction, then updates the role", async () => {
+      const { service, findById, updateRole, tx } = setup();
+
+      const result = await service.changeRole(ACTOR, TARGET_ID, "analyst");
+
+      expect(findById).toHaveBeenCalledWith(WORKSPACE_ID, TARGET_ID, { lock: true }, tx);
+      expect(updateRole).toHaveBeenCalledWith(WORKSPACE_ID, TARGET_ID, "analyst", NOW, tx);
+      expect(result).toEqual({
+        id: TARGET_ID,
+        name: "Ravi Rao",
+        email: "ravi@example.test",
+        role: "analyst",
+        status: "active",
+        lastActiveAt: "2026-03-01T11:00:00.000Z",
+      });
+    });
+
+    it("returns the member unchanged and writes nothing for the same role", async () => {
+      const { service, updateRole } = setup();
+
+      const result = await service.changeRole(ACTOR, TARGET_ID, "reviewer");
+
+      expect(updateRole).not.toHaveBeenCalled();
+      expect(result.role).toBe("reviewer");
+    });
+
+    it("answers 404 for a member that is not in this workspace", async () => {
+      const { service, updateRole } = setup({ findById: vi.fn().mockResolvedValue(undefined) });
+
+      await expect(service.changeRole(ACTOR, TARGET_ID, "analyst")).rejects.toMatchObject({
+        status: 404,
+        code: "not_found",
+      });
+      expect(updateRole).not.toHaveBeenCalled();
+    });
+
+    it("maps SQLSTATE HS001 from the update to 409 last_admin", async () => {
+      const { service } = setup({ updateRole: vi.fn().mockRejectedValue(hs001()) });
+
+      await expect(service.changeRole(ACTOR, TARGET_ID, "analyst")).rejects.toMatchObject({
+        status: 409,
+        code: "last_admin",
+      });
+    });
+
+    it("maps HS001 found in the cause chain (Drizzle wraps the driver error)", async () => {
+      const wrapped = new Error("Failed query", { cause: hs001() });
+      const { service } = setup({ updateRole: vi.fn().mockRejectedValue(wrapped) });
+
+      await expect(service.changeRole(ACTOR, TARGET_ID, "analyst")).rejects.toMatchObject({
+        code: "last_admin",
+      });
+    });
+
+    it("maps the error after run() has ended, so the rollback is finished first", async () => {
+      const events: string[] = [];
+      const run = vi.fn(async (work: (transaction: unknown) => Promise<unknown>) => {
+        await work({});
+        events.push("rolled-back");
+        throw hs001();
+      });
+      const service = serviceOf(
+        {
+          findById: vi.fn().mockResolvedValue(TARGET),
+          updateRole: vi.fn().mockResolvedValue(1),
+        },
+        { run } as unknown as TransactionRunner,
+      );
+
+      const failure: unknown = await service
+        .changeRole(ACTOR, TARGET_ID, "analyst")
+        .catch((e) => e);
+
+      expect(events).toEqual(["rolled-back"]);
+      expect(failure).toBeInstanceOf(AppError);
+      expect(failure).toMatchObject({ code: "last_admin" });
+    });
+
+    it("rethrows any other error unchanged", async () => {
+      const failure = Object.assign(new Error("deadlock"), { code: "40P01" });
+      const { service } = setup({ updateRole: vi.fn().mockRejectedValue(failure) });
+
+      await expect(service.changeRole(ACTOR, TARGET_ID, "analyst")).rejects.toBe(failure);
+    });
+  });
+
   it("lets a repository failure through unchanged", async () => {
     const failure = new Error("insert failed");
-    const service = new MembersService({
-      insertActive: vi.fn().mockRejectedValue(failure),
-    } as unknown as MemberRepository);
+    const service = serviceOf({ insertActive: vi.fn().mockRejectedValue(failure) });
 
     await expect(
       service.createFirstAdmin(

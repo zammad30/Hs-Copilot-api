@@ -1,11 +1,22 @@
 import { Injectable } from "@nestjs/common";
+import type { Role } from "../../common/decorators/roles.decorator.js";
+import { AppError } from "../../common/errors/app-error.js";
+import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import { buildListResponse, toOffset } from "../../common/http/pagination.js";
 import type { PageQuery } from "../../common/http/pagination.js";
+import type { AuthenticatedUser } from "../../common/http/request-user.js";
+import { isUuidV4 } from "../../common/ids/uuid.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import { Clock } from "../../common/time/clock.js";
+import { TransactionRunner } from "../../database/transaction-runner.js";
 import type { Transaction } from "../../database/transaction.js";
 import { MemberRepository } from "./members.repository.js";
-import { memberListResponseSchema, toMemberResponse } from "./members.schemas.js";
-import type { MemberListResponse } from "./members.schemas.js";
+import {
+  memberListResponseSchema,
+  memberResponseSchema,
+  toMemberResponse,
+} from "./members.schemas.js";
+import type { MemberListResponse, MemberResponse } from "./members.schemas.js";
 
 export interface FirstAdmin {
   readonly memberId: string;
@@ -14,7 +25,59 @@ export interface FirstAdmin {
 
 @Injectable()
 export class MembersService {
-  constructor(private readonly repository: MemberRepository) {}
+  constructor(
+    private readonly repository: MemberRepository,
+    private readonly runner: TransactionRunner,
+    private readonly clock: Clock,
+  ) {}
+
+  // PATCH /members/:id. Self first, before any query: the id of the signed-in
+  // user always exists, and the contract gives cannot_modify_self for every PATCH
+  // on your own id, also with the same role and also for the only admin. The row
+  // is locked for the read and the write, so nothing changes it in between. The
+  // same role is a success without a write. The last-admin trigger decides when
+  // two admins act on each other at the same moment (HS001). The catch is outside
+  // run(), so the rollback is finished before the error is mapped.
+  async changeRole(
+    actor: AuthenticatedUser,
+    memberId: string,
+    role: Role,
+  ): Promise<MemberResponse> {
+    // Checked here and not in a pipe: Nest resolves the @Param pipe before the
+    // @Body schema, which would put the 404 of a malformed id before the 422 of a
+    // bad body (the contract wants 422 first). An id that cannot be one of ours is
+    // the same 404 as an unknown id.
+    if (!isUuidV4(memberId)) {
+      throw new AppError(404, "not_found", "Resource not found");
+    }
+    if (memberId === actor.userId) {
+      throw new AppError(409, "cannot_modify_self", "You cannot change your own role");
+    }
+    try {
+      const member = await this.runner.run(async (tx) => {
+        const current = await this.repository.findById(
+          actor.workspaceId,
+          memberId,
+          { lock: true },
+          tx,
+        );
+        if (current === undefined) {
+          throw new AppError(404, "not_found", "Resource not found");
+        }
+        if (current.role === role) {
+          return current;
+        }
+        await this.repository.updateRole(actor.workspaceId, memberId, role, this.clock.now(), tx);
+        return { ...current, role };
+      });
+      return memberResponseSchema.parse(toMemberResponse(member));
+    } catch (error) {
+      if (readDatabaseErrorCode(error) === "HS001") {
+        throw new AppError(409, "last_admin", "The workspace needs at least one admin");
+      }
+      throw error;
+    }
+  }
 
   // GET /members. Count first: a page past the end (or one whose offset is too
   // large to be a number) is an empty page and never reaches the database. The

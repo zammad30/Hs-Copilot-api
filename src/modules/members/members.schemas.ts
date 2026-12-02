@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ROLES } from "../../common/decorators/roles.decorator.js";
 import { listResponseSchema } from "../../common/http/pagination.js";
+import { strictObject } from "../../common/pipes/strict-object.js";
 import type { MemberRow } from "./members.repository.js";
 
 // The Member of the contract. It has no inviteToken: only the invite endpoint
@@ -16,6 +17,11 @@ export const memberResponseSchema = z.object({
 });
 
 export type MemberResponse = z.infer<typeof memberResponseSchema>;
+
+// Body of PATCH /members/:id. Only the role: any other field is 422.
+export const updateMemberRoleSchema = strictObject({ role: z.enum(ROLES) });
+
+export type UpdateMemberRoleInput = z.infer<typeof updateMemberRoleSchema>;
 
 export const memberListResponseSchema = listResponseSchema(memberResponseSchema);
 
