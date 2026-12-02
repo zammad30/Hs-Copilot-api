@@ -22,6 +22,6 @@ import { SessionService } from "./session.service.js";
     SessionService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
-  exports: [SessionService, PasswordHasher],
+  exports: [AuthService, SessionService, PasswordHasher],
 })
 export class AuthModule {}

@@ -4,18 +4,12 @@ import type { CanActivate } from "@nestjs/common";
 import { Public } from "../../src/common/decorators/public.decorator.js";
 import { AppError } from "../../src/common/errors/app-error.js";
 
-// Stand-ins for the auth routes that do not exist yet: sign-up (3i) and
-// accept-invite (3l). POST /auth/sign-in and /auth/reset are real.
+// Stand-in for the auth route that does not exist yet: accept-invite (3l).
+// POST /auth/sign-in, /auth/sign-up and /auth/reset are real.
 // Delete this file when the real controllers have their own rate limit e2e tests.
 @Public()
 @Controller("auth")
 class FakeAuthController {
-  @Post("sign-up")
-  @HttpCode(200)
-  signUp(): { ok: true } {
-    return { ok: true };
-  }
-
   @Post("accept-invite")
   @HttpCode(200)
   acceptInvite(): { ok: true } {

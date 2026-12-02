@@ -27,3 +27,24 @@ export function readDatabaseErrorCode(error: unknown): string | undefined {
   }
   return undefined;
 }
+
+// The name of the violated constraint of a pg error (set for unique, check and
+// foreign key violations). Follows the cause chain like readDatabaseErrorCode,
+// for the same reason. The name is a schema identifier, not user data, but it is
+// only used to choose an error here and is not logged.
+export function readDatabaseConstraint(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth <= MAX_CAUSE_DEPTH; depth += 1) {
+    if (typeof current !== "object" || current === null) {
+      return undefined;
+    }
+    if ("constraint" in current && typeof current.constraint === "string") {
+      return current.constraint;
+    }
+    if (!("cause" in current)) {
+      return undefined;
+    }
+    current = current.cause;
+  }
+  return undefined;
+}

@@ -16,8 +16,9 @@ import type { TestDatabase } from "./support/test-database.js";
 import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 // The generic limit tests use the real POST /auth/reset: public, always 200 for
-// a valid body, and it needs no user. Sign-up and accept-invite are still fake
-// routes. Sign-in has its own limit tests in test/sign-in.e2e-spec.ts.
+// a valid body, and it needs no user. Accept-invite is still a fake route.
+// Sign-in has its own limit tests in test/sign-in.e2e-spec.ts. Sign-up is real: an
+// empty body gives 422 and still counts.
 const RESET = "/api/v1/auth/reset";
 const SIGN_IN = "/api/v1/auth/sign-in";
 const VALID_BODY = { email: "person@example.test" };
@@ -148,7 +149,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       // Sign-in is real: an unknown email gives 401 every time, and still counts.
       const others: [string, object, number][] = [
         [SIGN_IN, { email: "person@example.test", password: "x" }, 401],
-        ["/api/v1/auth/sign-up", {}, 200],
+        ["/api/v1/auth/sign-up", {}, 422],
         ["/api/v1/auth/accept-invite", {}, 200],
       ];
       for (const [path, body, status] of others) {
@@ -280,7 +281,7 @@ describe("rate limit on the auth routes (e2e)", () => {
         .post("/api/v1/auth/sign-up")
         .set("X-Forwarded-For", "2001:db8:1:2::9")
         .send({})
-        .expect(200);
+        .expect(422);
 
       const result = await database.pool.query<{
         key_hash: string;
