@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Module, Post, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { z } from "zod";
+import { Public } from "../../src/common/decorators/public.decorator.js";
 import { RateLimitedError } from "../../src/common/errors/app-error.js";
 import {
   clearSessionCookie,
@@ -15,7 +16,9 @@ export const TEST_COOKIE_NOW = new Date("2026-03-04T05:06:07.000Z");
 const demoSchema = strictObject({ name: z.string().min(1), age: z.number().int().optional() });
 type DemoBody = z.infer<typeof demoSchema>;
 
-// Routes that exist only in tests, to exercise the pipe and the filter.
+// Routes that exist only in tests, to exercise the pipe and the filter. Public,
+// because these tests are not about the session.
+@Public()
 @Controller("test-support")
 class TestRoutesController {
   @Post("validate")
