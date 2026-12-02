@@ -12,6 +12,7 @@ import {
   FakeAuthRoutesModule,
 } from "./support/rate-limit-routes.module.js";
 import { createTestDatabase } from "./support/test-database.js";
+import { testRequest } from "./support/test-request.js";
 import type { TestDatabase } from "./support/test-database.js";
 import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
@@ -60,7 +61,7 @@ describe("rate limit on the auth routes (e2e)", () => {
   }
 
   function signIn(app: NestExpressApplication, forwardedFor?: string): request.Test {
-    const call = request(app.getHttpServer()).post(SIGN_IN).send(VALID_BODY);
+    const call = testRequest(app).post(SIGN_IN).send(VALID_BODY);
     return forwardedFor === undefined ? call : call.set("X-Forwarded-For", forwardedFor);
   }
 
@@ -113,7 +114,22 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("counts a request that the route rejects as well as one that succeeds", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await request(app.getHttpServer()).post(SIGN_IN).send(INVALID_BODY).expect(422);
+        await testRequest(app).post(SIGN_IN).send(INVALID_BODY).expect(422);
+      }
+      await signIn(app).expect(429);
+    });
+
+    it("does not count a request that the Origin check refused", async () => {
+      const app = await build();
+      for (let attempt = 1; attempt <= LIMIT + 5; attempt += 1) {
+        await request(app.getHttpServer())
+          .post(SIGN_IN)
+          .set("Origin", "https://evil.example.test")
+          .send(VALID_BODY)
+          .expect(403);
+      }
+      for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
+        await signIn(app).expect(200);
       }
       await signIn(app).expect(429);
     });
@@ -126,11 +142,11 @@ describe("rate limit on the auth routes (e2e)", () => {
       await signIn(app).expect(429);
 
       for (const path of ["sign-up", "reset", "accept-invite"]) {
-        const http = request(app.getHttpServer());
+        const http = testRequest(app);
         for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
           await http.post(`/api/v1/auth/${path}`).send({}).expect(200);
         }
-        await request(app.getHttpServer()).post(`/api/v1/auth/${path}`).send({}).expect(429);
+        await testRequest(app).post(`/api/v1/auth/${path}`).send({}).expect(429);
       }
     });
 
@@ -144,7 +160,7 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("does not count a GET, and does not limit routes outside the four", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT + 2; attempt += 1) {
-        await request(app.getHttpServer()).get(SIGN_IN).expect(404);
+        await testRequest(app).get(SIGN_IN).expect(404);
       }
       await signIn(app).expect(200);
     });
@@ -154,9 +170,9 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("answers 429 before 422 on a bad body", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await request(app.getHttpServer()).post(SIGN_IN).send(INVALID_BODY).expect(422);
+        await testRequest(app).post(SIGN_IN).send(INVALID_BODY).expect(422);
       }
-      const response = await request(app.getHttpServer()).post(SIGN_IN).send(INVALID_BODY);
+      const response = await testRequest(app).post(SIGN_IN).send(INVALID_BODY);
       expect(response.status).toBe(429);
       expect(response.body.error.code).toBe("rate_limited");
     });
@@ -188,12 +204,12 @@ describe("rate limit on the auth routes (e2e)", () => {
         await signIn(app).expect(200);
       }
 
-      await request(app.getHttpServer())
+      await testRequest(app)
         .post(SIGN_IN)
         .set("Content-Type", "application/json")
         .send("{bad")
         .expect(400);
-      await request(app.getHttpServer())
+      await testRequest(app)
         .post(SIGN_IN)
         .send({ email: "a@example.test", password: "x".repeat(200_000) })
         .expect(413);
@@ -255,7 +271,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       const app = await build({ trustProxyHops: 1 });
       await signIn(app, "203.0.113.7").expect(200);
       await signIn(app).expect(200);
-      await request(app.getHttpServer())
+      await testRequest(app)
         .post("/api/v1/auth/reset")
         .set("X-Forwarded-For", "2001:db8:1:2::9")
         .send({})

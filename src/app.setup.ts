@@ -2,6 +2,7 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter.js";
 import { jsonContentTypeMiddleware } from "./common/http/json-content-type.middleware.js";
 import { noStoreMiddleware } from "./common/http/no-store.middleware.js";
+import { createOriginCheckMiddleware } from "./common/http/origin-check.middleware.js";
 import { requestIdMiddleware } from "./common/http/request-id.middleware.js";
 import { createSchemaValidationPipe } from "./common/pipes/schema-validation.pipe.js";
 import type { AppConfig } from "./config/app-config.js";
@@ -28,6 +29,9 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
     exposedHeaders: ["X-Request-Id", "Retry-After"],
   });
+  // After CORS (which answers the preflight itself) and before the content type
+  // check and the body parser, so a bad Origin gets 403 before any 400 or 413.
+  app.use(createOriginCheckMiddleware(config.corsOrigins));
   app.use(jsonContentTypeMiddleware);
   app.useBodyParser("json", { limit: JSON_BODY_LIMIT });
   app.useGlobalFilters(new AllExceptionsFilter());

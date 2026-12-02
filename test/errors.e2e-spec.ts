@@ -2,6 +2,7 @@ import { Logger } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { createTestApp } from "./support/create-test-app.js";
+import { testRequest } from "./support/test-request.js";
 import { TestRoutesModule } from "./support/test-routes.module.js";
 
 const VALIDATE_URL = "/api/v1/test-support/validate";
@@ -9,9 +10,11 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 describe("error handling, validation and request id (e2e)", () => {
   let app: NestExpressApplication;
+  let api: ReturnType<typeof testRequest>;
 
   beforeAll(async () => {
     app = await createTestApp({ extraModules: [TestRoutesModule] });
+    api = testRequest(app);
   });
 
   afterAll(async () => {
@@ -27,14 +30,14 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("returns 404 not_found for a method the route does not have", async () => {
-      const response = await request(app.getHttpServer()).delete("/api/v1/health").expect(404);
+      const response = await api.delete("/api/v1/health").expect(404);
       expect(response.body.error.code).toBe("not_found");
     });
   });
 
   describe("body parsing", () => {
     it("returns 400 bad_request for malformed JSON", async () => {
-      const response = await request(app.getHttpServer())
+      const response = await api
         .post(VALIDATE_URL)
         .set("Content-Type", "application/json")
         .send('{"name":')
@@ -44,7 +47,7 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("returns 413 payload_too_large for a JSON body over 100 KB", async () => {
-      const response = await request(app.getHttpServer())
+      const response = await api
         .post(VALIDATE_URL)
         .set("Content-Type", "application/json")
         .send(JSON.stringify({ name: "x".repeat(110_000) }))
@@ -54,7 +57,7 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("accepts a JSON body under the limit", async () => {
-      const response = await request(app.getHttpServer())
+      const response = await api
         .post(VALIDATE_URL)
         .send({ name: "x".repeat(50_000) })
         .expect(201);
@@ -64,7 +67,7 @@ describe("error handling, validation and request id (e2e)", () => {
 
   describe("content type", () => {
     it("returns 400 bad_request for a body that is not JSON", async () => {
-      const response = await request(app.getHttpServer())
+      const response = await api
         .post(VALIDATE_URL)
         .set("Content-Type", "text/plain")
         .send("hello")
@@ -73,25 +76,19 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("lets multipart through the content type check", async () => {
-      const response = await request(app.getHttpServer())
-        .post(VALIDATE_URL)
-        .field("name", "a")
-        .expect(422);
+      const response = await api.post(VALIDATE_URL).field("name", "a").expect(422);
       expect(response.body.error.code).toBe("validation_error");
     });
 
     it("does not check the content type of a request without a body", async () => {
-      const response = await request(app.getHttpServer()).post(VALIDATE_URL).expect(422);
+      const response = await api.post(VALIDATE_URL).expect(422);
       expect(response.body.error.code).toBe("validation_error");
     });
   });
 
   describe("validation", () => {
     it("returns 422 validation_error with dot paths", async () => {
-      const response = await request(app.getHttpServer())
-        .post(VALIDATE_URL)
-        .send({ name: "" })
-        .expect(422);
+      const response = await api.post(VALIDATE_URL).send({ name: "" }).expect(422);
       expect(response.body.error.code).toBe("validation_error");
       expect(response.body.error.details.issues).toEqual([
         { path: "name", message: expect.any(String) },
@@ -99,7 +96,7 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("returns one Unknown field issue per unknown key", async () => {
-      const response = await request(app.getHttpServer())
+      const response = await api
         .post(VALIDATE_URL)
         .send({ name: "a", plan: "team", extra: 1 })
         .expect(422);
@@ -110,10 +107,7 @@ describe("error handling, validation and request id (e2e)", () => {
     });
 
     it("accepts a valid body and returns it", async () => {
-      const response = await request(app.getHttpServer())
-        .post(VALIDATE_URL)
-        .send({ name: "a", age: 3 })
-        .expect(201);
+      const response = await api.post(VALIDATE_URL).send({ name: "a", age: 3 }).expect(201);
       expect(response.body).toEqual({ name: "a", age: 3 });
     });
   });
