@@ -1,6 +1,7 @@
-import { Body, Controller, HttpCode, Inject, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, HttpCode, Inject, Logger, Post, Req, Res } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { Public } from "../../common/decorators/public.decorator.js";
+import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import {
   clearSessionCookie,
   isSecureCookie,
@@ -13,6 +14,8 @@ import { resetSchema, signInSchema } from "./auth.schemas.js";
 import type { AuthResponse, ResetInput, ResetResponse, SignInInput } from "./auth.schemas.js";
 import { AuthService } from "./auth.service.js";
 import { SessionService } from "./session.service.js";
+
+const logger = new Logger("AuthController");
 
 @Controller("auth")
 export class AuthController {
@@ -52,6 +55,14 @@ export class AuthController {
     setSessionCookie(response, result.token, {
       isSecure: isSecureCookie(this.config.nodeEnv),
       now: result.issuedAt,
+    });
+    // Only after a session was created (a failed sign-in threw above), and after
+    // the response is sent, so the sweep can never slow or change it. The service
+    // method does not reject, the catch is a last resort.
+    response.once("finish", () => {
+      this.sessions.sweepExpiredIfDue().catch((error: unknown) => {
+        logger.error(`Session sweep failed (code ${readDatabaseErrorCode(error) ?? "none"})`);
+      });
     });
     return result.response;
   }

@@ -90,6 +90,82 @@ describe("SessionService.createSession", () => {
   });
 });
 
+class MovingClock extends Clock {
+  #current = NOW.getTime();
+
+  override now(): Date {
+    return new Date(this.#current);
+  }
+
+  advance(milliseconds: number): void {
+    this.#current += milliseconds;
+  }
+}
+
+describe("SessionService.sweepExpiredIfDue", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function setupSweep() {
+    const repository = { deleteExpired: vi.fn().mockResolvedValue(0) };
+    const clock = new MovingClock();
+    const service = new SessionService(repository as unknown as SessionRepository, clock, {
+      newId: vi.fn(),
+    } as unknown as IdGenerator);
+    return { service, repository, clock };
+  }
+
+  it("deletes with the clock time and a batch of 100", async () => {
+    const { service, repository } = setupSweep();
+    await service.sweepExpiredIfDue();
+    expect(repository.deleteExpired).toHaveBeenCalledExactlyOnceWith(NOW, 100);
+  });
+
+  it("does nothing within 60 seconds and runs again at 60 seconds", async () => {
+    const { service, repository, clock } = setupSweep();
+    await service.sweepExpiredIfDue();
+    clock.advance(59_999);
+    await service.sweepExpiredIfDue();
+    expect(repository.deleteExpired).toHaveBeenCalledTimes(1);
+    clock.advance(1);
+    await service.sweepExpiredIfDue();
+    expect(repository.deleteExpired).toHaveBeenCalledTimes(2);
+    clock.advance(59_999);
+    await service.sweepExpiredIfDue();
+    expect(repository.deleteExpired).toHaveBeenCalledTimes(2);
+  });
+
+  it("never rejects, logs only the code, and waits for the next minute after a failure", async () => {
+    const secretText = "password authentication failed for user db_admin";
+    const { service, repository, clock } = setupSweep();
+    repository.deleteExpired.mockRejectedValue(
+      Object.assign(new Error(secretText), { code: "28P01" }),
+    );
+    const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+
+    await expect(service.sweepExpiredIfDue()).resolves.toBeUndefined();
+    await expect(service.sweepExpiredIfDue()).resolves.toBeUndefined();
+    expect(repository.deleteExpired).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("28P01");
+    expect(logged).not.toContain(secretText);
+
+    clock.advance(60_000);
+    await expect(service.sweepExpiredIfDue()).resolves.toBeUndefined();
+    expect(repository.deleteExpired).toHaveBeenCalledTimes(2);
+  });
+
+  it("never rejects when the repository throws at once instead of returning a promise", async () => {
+    const { service, repository } = setupSweep();
+    repository.deleteExpired.mockImplementation(() => {
+      throw Object.assign(new Error("boom"), { code: "XX000" });
+    });
+    vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+    await expect(service.sweepExpiredIfDue()).resolves.toBeUndefined();
+  });
+});
+
 describe("SessionService.revokeIfPresent", () => {
   afterEach(() => {
     vi.restoreAllMocks();

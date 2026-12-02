@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, gt, isNull, lte, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
 import { ROLES } from "../../common/decorators/roles.decorator.js";
 import type { Role } from "../../common/decorators/roles.decorator.js";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
@@ -58,8 +58,9 @@ function toRole(value: string): Role {
 // Documented exceptions to the workspaceId rule, because the token hash is the
 // credential and the workspace is the answer: findByTokenHash and
 // deleteByTokenHash. The same holds for findSignInCandidateByEmail: sign-in has
-// no workspace yet, and users.email is unique across all workspaces. Every other
-// method takes workspaceId.
+// no workspace yet, and users.email is unique across all workspaces. And for
+// deleteExpired, the sweep over the whole table. Every other method takes
+// workspaceId.
 @Injectable()
 export class SessionRepository {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
@@ -262,6 +263,25 @@ export class SessionRepository {
       .where(and(eq(users.workspaceId, workspaceId), eq(users.id, userId)))
       .returning({ id: users.id });
     return changed.length;
+  }
+
+  // The sweep: removes at most `limit` sessions whose expiry has passed. A
+  // table-wide delete without workspaceId (docs/architecture.md section 4, rule
+  // 1): it reads no tenant data, and the rows it removes could not be used
+  // anyway. Rows that another statement holds are skipped, so it never waits.
+  async deleteExpired(now: Date, limit: number): Promise<number> {
+    const expired = this.db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(lte(sessions.expiresAt, now))
+      .orderBy(sessions.expiresAt)
+      .limit(limit)
+      .for("update", { skipLocked: true });
+    const deleted = await this.db
+      .delete(sessions)
+      .where(inArray(sessions.id, expired))
+      .returning({ id: sessions.id });
+    return deleted.length;
   }
 
   // Sign-out. It also removes a session that has already expired.

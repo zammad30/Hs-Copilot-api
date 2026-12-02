@@ -13,6 +13,8 @@ import type { SessionLookup } from "./session.repository.js";
 
 export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 export const SESSION_LIFETIME_MS = SESSION_MAX_AGE_SECONDS * 1000;
+export const SESSION_SWEEP_INTERVAL_MS = 60_000;
+export const SESSION_SWEEP_BATCH_SIZE = 100;
 
 export interface CreatedSession {
   // Goes into the cookie once. Never log it or put it in a body.
@@ -23,6 +25,7 @@ export interface CreatedSession {
 @Injectable()
 export class SessionService {
   private readonly logger = new Logger(SessionService.name);
+  private lastSweepAt: number | undefined;
 
   constructor(
     private readonly repository: SessionRepository,
@@ -53,6 +56,27 @@ export class SessionService {
       tx,
     );
     return { token, issuedAt };
+  }
+
+  // Removes a small batch of expired sessions, at most once a minute per process
+  // (time from the Clock). Never rejects: a failure is logged by code only. The
+  // minute starts before the delete, so a failing sweep is not retried at once.
+  // The throttle only saves work, correctness does not depend on it, so a restart
+  // that forgets it is fine.
+  async sweepExpiredIfDue(): Promise<void> {
+    const now = this.clock.now();
+    if (
+      this.lastSweepAt !== undefined &&
+      now.getTime() - this.lastSweepAt < SESSION_SWEEP_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.lastSweepAt = now.getTime();
+    try {
+      await this.repository.deleteExpired(now, SESSION_SWEEP_BATCH_SIZE);
+    } catch (error) {
+      this.logger.warn(`Expired session sweep failed (code ${this.codeOf(error)})`);
+    }
   }
 
   // Deletes the session of a cookie that came with a sign-in. Best effort: a
