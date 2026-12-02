@@ -37,6 +37,7 @@ function setup(found: SessionLookup | undefined) {
     touchSession: vi.fn().mockResolvedValue(1),
     touchMemberActivity: vi.fn().mockResolvedValue(1),
     deleteByTokenHash: vi.fn().mockResolvedValue(1),
+    updateUserName: vi.fn().mockResolvedValue(1),
   };
   const service = new SessionService(repository as unknown as SessionRepository, new FixedClock());
   return { service, repository };
@@ -138,6 +139,32 @@ describe("SessionService.authenticate", () => {
     await service.authenticate(TOKEN);
     expect(JSON.stringify(warn.mock.calls)).toContain("57P01");
     expect(JSON.stringify(warn.mock.calls)).not.toContain("update members");
+  });
+});
+
+describe("SessionService.updateUserName", () => {
+  const user = {
+    userId: "7b0f3f3e-7a43-4c58-9f7c-0d1a5b1f2c11",
+    workspaceId: WORKSPACE_ID,
+    email: "mina@example.test",
+    name: "Mina",
+    role: "analyst",
+    workspaceName: "Acme",
+  } as const;
+
+  it("renames the user of the session with the clock time", async () => {
+    const { service, repository } = setup(undefined);
+    await service.updateUserName(user, "Ann");
+    expect(repository.updateUserName).toHaveBeenCalledWith(WORKSPACE_ID, user.userId, "Ann", NOW);
+  });
+
+  it("answers 401 when no row was changed (the user was removed meanwhile)", async () => {
+    const { service, repository } = setup(undefined);
+    repository.updateUserName.mockResolvedValue(0);
+    await expect(service.updateUserName(user, "Ann")).rejects.toMatchObject({
+      status: 401,
+      code: "unauthenticated",
+    });
   });
 });
 

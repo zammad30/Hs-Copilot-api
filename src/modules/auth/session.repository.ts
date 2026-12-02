@@ -140,6 +140,21 @@ export class SessionRepository {
     return changed.length;
   }
 
+  // PATCH /me. Sets name and updated_at of this one user and nothing else.
+  async updateUserName(
+    workspaceId: WorkspaceId,
+    userId: string,
+    name: string,
+    now: Date,
+  ): Promise<number> {
+    const changed = await this.db
+      .update(users)
+      .set({ name, updatedAt: now })
+      .where(and(eq(users.workspaceId, workspaceId), eq(users.id, userId)))
+      .returning({ id: users.id });
+    return changed.length;
+  }
+
   // Sign-out. It also removes a session that has already expired.
   async deleteByTokenHash(tokenHash: string): Promise<number> {
     const deleted = await this.db

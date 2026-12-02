@@ -54,6 +54,22 @@ export class SessionService {
     }
   }
 
+  // Renames the signed-in user. The user comes from the guard, so the ids are
+  // never the client's. The copies of the old name in audit entries and
+  // createdBy stay as they are (contract).
+  async updateUserName(user: AuthenticatedUser, name: string): Promise<void> {
+    const changed = await this.repository.updateUserName(
+      user.workspaceId,
+      user.userId,
+      name,
+      this.clock.now(),
+    );
+    if (changed === 0) {
+      // The user was removed between the guard and this update.
+      throw new AppError(401, "unauthenticated", "Authentication required");
+    }
+  }
+
   // Both updates are conditional on the stored time, so concurrent requests
   // write at most once. The checks on the looked-up times only save a round
   // trip on most requests. A failed touch never fails the request.
