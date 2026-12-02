@@ -5,11 +5,12 @@ import {
   clearSessionCookie,
   isSecureCookie,
   readSessionToken,
+  setSessionCookie,
 } from "../../common/http/session-cookie.js";
 import { APP_CONFIG } from "../../config/app-config.js";
 import type { AppConfig } from "../../config/app-config.js";
-import { resetSchema } from "./auth.schemas.js";
-import type { ResetInput, ResetResponse } from "./auth.schemas.js";
+import { resetSchema, signInSchema } from "./auth.schemas.js";
+import type { AuthResponse, ResetInput, ResetResponse, SignInInput } from "./auth.schemas.js";
 import { AuthService } from "./auth.service.js";
 import { SessionService } from "./session.service.js";
 
@@ -33,6 +34,26 @@ export class AuthController {
   ): Promise<void> {
     clearSessionCookie(response, { isSecure: isSecureCookie(this.config.nodeEnv) });
     await this.sessions.signOut(readSessionToken(request.headers.cookie));
+  }
+
+  // Public and rate limited by the middleware of RateLimitModule (scope sign-in),
+  // which runs before this. The cookie uses the time of the session row. A
+  // cookie that came with the request is only read here, the service decides
+  // what to do with it.
+  @Public()
+  @Post("sign-in")
+  @HttpCode(200)
+  async signIn(
+    @Body({ schema: signInSchema }) body: SignInInput,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<AuthResponse> {
+    const result = await this.auth.signIn(body, readSessionToken(request.headers.cookie));
+    setSessionCookie(response, result.token, {
+      isSecure: isSecureCookie(this.config.nodeEnv),
+      now: result.issuedAt,
+    });
+    return result.response;
   }
 
   // Public and rate limited by the middleware of RateLimitModule (scope reset).

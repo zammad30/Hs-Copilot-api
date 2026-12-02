@@ -17,9 +17,9 @@ import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 // The generic limit tests use the real POST /auth/reset: public, always 200 for
 // a valid body, and it needs no user. Sign-up and accept-invite are still fake
-// routes, and so is sign-in until task 3g-2.
+// routes. Sign-in has its own limit tests in test/sign-in.e2e-spec.ts.
 const RESET = "/api/v1/auth/reset";
-const FAKE_SIGN_IN = "/api/v1/auth/sign-in";
+const SIGN_IN = "/api/v1/auth/sign-in";
 const VALID_BODY = { email: "person@example.test" };
 const INVALID_BODY = { email: "not-an-email" };
 const LIMIT = 10;
@@ -145,14 +145,15 @@ describe("rate limit on the auth routes (e2e)", () => {
       }
       await reset(app).expect(429);
 
-      const others: [string, object][] = [
-        [FAKE_SIGN_IN, { email: "person@example.test", password: "x" }],
-        ["/api/v1/auth/sign-up", {}],
-        ["/api/v1/auth/accept-invite", {}],
+      // Sign-in is real: an unknown email gives 401 every time, and still counts.
+      const others: [string, object, number][] = [
+        [SIGN_IN, { email: "person@example.test", password: "x" }, 401],
+        ["/api/v1/auth/sign-up", {}, 200],
+        ["/api/v1/auth/accept-invite", {}, 200],
       ];
-      for (const [path, body] of others) {
+      for (const [path, body, status] of others) {
         for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-          await testRequest(app).post(path).send(body).expect(200);
+          await testRequest(app).post(path).send(body).expect(status);
         }
         await testRequest(app).post(path).send(body).expect(429);
       }

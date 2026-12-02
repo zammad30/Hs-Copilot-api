@@ -4,12 +4,21 @@ import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import { SESSION_MAX_AGE_SECONDS } from "../../common/http/session-cookie.js";
 import type { AuthenticatedUser } from "../../common/http/request-user.js";
 import { Clock } from "../../common/time/clock.js";
-import { hashSessionToken } from "./session-token.js";
+import { IdGenerator } from "../../common/ids/id-generator.js";
+import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import type { Transaction } from "../../database/transaction.js";
+import { generateSessionToken, hashSessionToken } from "./session-token.js";
 import { SessionRepository } from "./session.repository.js";
 import type { SessionLookup } from "./session.repository.js";
 
 export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 export const SESSION_LIFETIME_MS = SESSION_MAX_AGE_SECONDS * 1000;
+
+export interface CreatedSession {
+  // Goes into the cookie once. Never log it or put it in a body.
+  readonly token: string;
+  readonly issuedAt: Date;
+}
 
 @Injectable()
 export class SessionService {
@@ -18,7 +27,43 @@ export class SessionService {
   constructor(
     private readonly repository: SessionRepository,
     private readonly clock: Clock,
+    private readonly ids: IdGenerator,
   ) {}
+
+  // Makes a session for this user with a new random token. The token is returned
+  // once (for the cookie) and only its hash is stored. issuedAt is the time of
+  // the row, so the cookie can use the same time. A transaction, when given, is
+  // only passed on to the repository.
+  async createSession(
+    workspaceId: WorkspaceId,
+    userId: string,
+    tx?: Transaction,
+  ): Promise<CreatedSession> {
+    const issuedAt = this.clock.now();
+    const token = generateSessionToken();
+    await this.repository.createSession(
+      workspaceId,
+      userId,
+      {
+        id: this.ids.newId(),
+        tokenHash: hashSessionToken(token),
+        createdAt: issuedAt,
+        expiresAt: new Date(issuedAt.getTime() + SESSION_LIFETIME_MS),
+      },
+      tx,
+    );
+    return { token, issuedAt };
+  }
+
+  // Deletes the session of a cookie that came with a sign-in. Best effort: a
+  // failure is logged by code only and never reaches the caller.
+  async revokeIfPresent(token: string): Promise<void> {
+    try {
+      await this.repository.deleteByTokenHash(hashSessionToken(token));
+    } catch (error) {
+      this.logger.warn(`Previous session could not be deleted (code ${this.codeOf(error)})`);
+    }
+  }
 
   // Returns the user of a valid session, or undefined for an unknown, expired
   // or removed one. The token is never logged or returned.

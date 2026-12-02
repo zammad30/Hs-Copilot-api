@@ -6,6 +6,8 @@ import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
 import { DATABASE } from "../../database/database.tokens.js";
 import type { Database } from "../../database/database.tokens.js";
+import { executorOf } from "../../database/transaction.js";
+import type { Transaction } from "../../database/transaction.js";
 import { members } from "../../database/schema/members.table.js";
 import { sessions } from "../../database/schema/sessions.table.js";
 import { users } from "../../database/schema/users.table.js";
@@ -23,6 +25,26 @@ export interface SessionLookup {
   readonly lastActiveAt: Date | null;
 }
 
+// The user a sign-in found by email, WITH the stored password hash. The hash is
+// only for AuthService to verify. It must never go into AuthenticatedUser, a
+// response or a log.
+export interface SignInCandidateWithPasswordHash {
+  readonly userId: string;
+  readonly workspaceId: WorkspaceId;
+  readonly email: string;
+  readonly name: string;
+  readonly workspaceName: string;
+  readonly role: Role;
+  readonly passwordHash: string;
+}
+
+export interface NewSession {
+  readonly id: string;
+  readonly tokenHash: string;
+  readonly createdAt: Date;
+  readonly expiresAt: Date;
+}
+
 function toRole(value: string): Role {
   const role = ROLES.find((candidate) => candidate === value);
   if (role === undefined) {
@@ -35,7 +57,9 @@ function toRole(value: string): Role {
 // Owner of the sessions table (and users, see docs/architecture.md section 4).
 // Documented exceptions to the workspaceId rule, because the token hash is the
 // credential and the workspace is the answer: findByTokenHash and
-// deleteByTokenHash. Every other method takes workspaceId.
+// deleteByTokenHash. The same holds for findSignInCandidateByEmail: sign-in has
+// no workspace yet, and users.email is unique across all workspaces. Every other
+// method takes workspaceId.
 @Injectable()
 export class SessionRepository {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
@@ -89,6 +113,91 @@ export class SessionRepository {
       lastUsedAt: row.lastUsedAt,
       lastActiveAt: row.lastActiveAt,
     };
+  }
+
+  // The email must already be lowercase and trimmed (emailSchema). The members
+  // and workspaces joins are read-only. An invited member has no user row and a
+  // removed member has none either, so neither can sign in.
+  async findSignInCandidateByEmail(
+    email: string,
+  ): Promise<SignInCandidateWithPasswordHash | undefined> {
+    const rows = await this.db
+      .select({
+        userId: users.id,
+        workspaceId: users.workspaceId,
+        email: users.email,
+        name: users.name,
+        passwordHash: users.passwordHash,
+        role: members.role,
+        workspaceName: workspaces.name,
+      })
+      .from(users)
+      .innerJoin(
+        members,
+        and(
+          eq(members.workspaceId, users.workspaceId),
+          eq(members.id, users.id),
+          eq(members.status, "active"),
+        ),
+      )
+      .innerJoin(workspaces, eq(workspaces.id, users.workspaceId))
+      .where(eq(users.email, email))
+      .limit(1);
+    const row = rows[0];
+    if (row === undefined) {
+      return undefined;
+    }
+    return {
+      userId: row.userId,
+      workspaceId: parseWorkspaceId(row.workspaceId),
+      email: row.email,
+      name: row.name,
+      workspaceName: row.workspaceName,
+      role: toRole(row.role),
+      passwordHash: row.passwordHash,
+    };
+  }
+
+  // Inserts a session row of this user. Takes an optional transaction, so
+  // sign-up and accept-invite can create theirs inside their own.
+  async createSession(
+    workspaceId: WorkspaceId,
+    userId: string,
+    session: NewSession,
+    tx?: Transaction,
+  ): Promise<void> {
+    await executorOf(this.db, tx).insert(sessions).values({
+      id: session.id,
+      workspaceId,
+      userId,
+      tokenHash: session.tokenHash,
+      createdAt: session.createdAt,
+      lastUsedAt: session.createdAt,
+      expiresAt: session.expiresAt,
+    });
+  }
+
+  // Compare and set: the row changes only while it still holds the hash that
+  // was verified, so a password changed in the meantime is never overwritten.
+  async updatePasswordHash(
+    workspaceId: WorkspaceId,
+    userId: string,
+    oldHash: string,
+    newHash: string,
+    now: Date,
+  ): Promise<number> {
+    const changed = await this.db
+      .update(users)
+      .set({ passwordHash: newHash, updatedAt: now })
+      .where(
+        and(
+          eq(users.workspaceId, workspaceId),
+          eq(users.id, userId),
+          eq(users.passwordHash, oldHash),
+        ),
+      )
+      .returning({ id: users.id });
+    return changed.length;
   }
 
   // The sliding expiry. The last_used_at condition is what makes concurrent

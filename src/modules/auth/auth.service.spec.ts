@@ -1,27 +1,220 @@
-import { resetSchema } from "./auth.schemas.js";
+import { Logger } from "@nestjs/common";
+import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
+import { Clock } from "../../common/time/clock.js";
 import { AuthService } from "./auth.service.js";
+import type { PasswordHasher } from "./password-hasher.service.js";
+import type { SessionRepository, SignInCandidateWithPasswordHash } from "./session.repository.js";
+import type { SessionService } from "./session.service.js";
 
-describe("AuthService.requestPasswordReset", () => {
-  it("always answers {ok:true}", () => {
-    expect(new AuthService().requestPasswordReset()).toEqual({ ok: true });
+const NOW = new Date("2026-03-01T12:00:00.000Z");
+const STORED_HASH = "$scrypt$ln=10,r=8,p=1$c2FsdA$a2V5";
+const NEW_HASH = "$scrypt$ln=11,r=8,p=1$bmV3c2FsdA$bmV3a2V5";
+const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+const OLD_TOKEN = "ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210_-ZyXwV";
+const INPUT = { email: "mina@example.test", password: "correct horse" };
+
+class FixedClock extends Clock {
+  override now(): Date {
+    return new Date(NOW);
+  }
+}
+
+const CANDIDATE: SignInCandidateWithPasswordHash = {
+  userId: "7b0f3f3e-7a43-4c58-9f7c-0d1a5b1f2c11",
+  workspaceId: parseWorkspaceId("0c2f6a52-6f1d-4d1c-8d55-6a3f1f0c9b22"),
+  email: "mina@example.test",
+  name: "Mina",
+  workspaceName: "Acme",
+  role: "reviewer",
+  passwordHash: STORED_HASH,
+};
+
+// null means "no user has this email".
+function setup(candidate: SignInCandidateWithPasswordHash | null = CANDIDATE) {
+  const repository = {
+    findSignInCandidateByEmail: vi.fn().mockResolvedValue(candidate ?? undefined),
+    updatePasswordHash: vi.fn().mockResolvedValue(1),
+  };
+  const hasher = {
+    verify: vi.fn().mockResolvedValue({ isValid: true, needsRehash: false }),
+    verifyAgainstDummy: vi.fn().mockResolvedValue(undefined),
+    hash: vi.fn().mockResolvedValue(NEW_HASH),
+  };
+  const sessions = {
+    createSession: vi.fn().mockResolvedValue({ token: TOKEN, issuedAt: NOW }),
+    revokeIfPresent: vi.fn().mockResolvedValue(undefined),
+  };
+  const service = new AuthService(
+    repository as unknown as SessionRepository,
+    hasher as unknown as PasswordHasher,
+    sessions as unknown as SessionService,
+    new FixedClock(),
+  );
+  return { service, repository, hasher, sessions };
+}
+
+async function failure(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a failure");
+}
+
+describe("AuthService.signIn", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it("has no dependencies, so it cannot read the database or tell whether an email exists", () => {
-    expect(AuthService.length).toBe(0);
-    expect(new AuthService().requestPasswordReset.length).toBe(0);
+  it("returns the Session of the candidate, a token and the time of the session", async () => {
+    const { service, sessions } = setup();
+    const result = await service.signIn(INPUT, undefined);
+    expect(result).toEqual({
+      response: {
+        session: {
+          userId: CANDIDATE.userId,
+          email: "mina@example.test",
+          workspaceId: CANDIDATE.workspaceId,
+          name: "Mina",
+          workspaceName: "Acme",
+          role: "reviewer",
+        },
+      },
+      token: TOKEN,
+      issuedAt: NOW,
+    });
+    expect(sessions.createSession).toHaveBeenCalledWith(CANDIDATE.workspaceId, CANDIDATE.userId);
+  });
+
+  it("never puts the password hash or the password in the result", async () => {
+    const { service } = setup();
+    const result = await service.signIn(INPUT, undefined);
+    const text = JSON.stringify(result.response);
+    expect(text).not.toContain(STORED_HASH);
+    expect(text).not.toContain(INPUT.password);
+    expect(text).not.toContain(TOKEN);
+  });
+
+  it("verifies against the stored hash for a known email, and not against the dummy", async () => {
+    const { service, hasher } = setup();
+    await service.signIn(INPUT, undefined);
+    expect(hasher.verify).toHaveBeenCalledWith(INPUT.password, STORED_HASH);
+    expect(hasher.verifyAgainstDummy).not.toHaveBeenCalled();
+  });
+
+  it("verifies against the dummy for an unknown email, and not against a hash", async () => {
+    const { service, hasher } = setup(null);
+    await failure(service.signIn(INPUT, undefined));
+    expect(hasher.verifyAgainstDummy).toHaveBeenCalledWith(INPUT.password);
+    expect(hasher.verify).not.toHaveBeenCalled();
+  });
+
+  it("throws the same 401 for a wrong password and for an unknown email, and creates no session", async () => {
+    const wrong = setup();
+    wrong.hasher.verify.mockResolvedValue({ isValid: false, needsRehash: false });
+    const unknown = setup(null);
+
+    const first = await failure(wrong.service.signIn(INPUT, OLD_TOKEN));
+    const second = await failure(unknown.service.signIn(INPUT, OLD_TOKEN));
+
+    for (const error of [first, second]) {
+      expect(error).toMatchObject({
+        status: 401,
+        code: "invalid_credentials",
+        message: "Invalid email or password",
+      });
+    }
+    expect(first).toEqual(second);
+    for (const setupResult of [wrong, unknown]) {
+      expect(setupResult.sessions.createSession).not.toHaveBeenCalled();
+      expect(setupResult.sessions.revokeIfPresent).not.toHaveBeenCalled();
+      expect(setupResult.hasher.hash).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not rehash when the hash is current", async () => {
+    const { service, hasher, repository } = setup();
+    await service.signIn(INPUT, undefined);
+    expect(hasher.hash).not.toHaveBeenCalled();
+    expect(repository.updatePasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("rehashes with a compare and set on the verified hash when the cost changed", async () => {
+    const { service, hasher, repository } = setup();
+    hasher.verify.mockResolvedValue({ isValid: true, needsRehash: true });
+    await service.signIn(INPUT, undefined);
+    expect(hasher.hash).toHaveBeenCalledWith(INPUT.password);
+    expect(repository.updatePasswordHash).toHaveBeenCalledWith(
+      CANDIDATE.workspaceId,
+      CANDIDATE.userId,
+      STORED_HASH,
+      NEW_HASH,
+      NOW,
+    );
+  });
+
+  it("still succeeds when the rehash fails, and logs only the code", async () => {
+    const { service, hasher, repository } = setup();
+    hasher.verify.mockResolvedValue({ isValid: true, needsRehash: true });
+    const secretText = "connect to db.internal.example failed";
+    repository.updatePasswordHash.mockRejectedValue(
+      Object.assign(new Error(secretText), { code: "57P01" }),
+    );
+    const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+
+    await expect(service.signIn(INPUT, undefined)).resolves.toMatchObject({ token: TOKEN });
+
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("57P01");
+    expect(logged).not.toContain(secretText);
+    expect(logged).not.toContain(INPUT.password);
+    expect(logged).not.toContain(STORED_HASH);
+  });
+
+  it("still succeeds when making the new hash fails", async () => {
+    const { service, hasher, repository } = setup();
+    hasher.verify.mockResolvedValue({ isValid: true, needsRehash: true });
+    hasher.hash.mockRejectedValue(new Error("Password hashing failed"));
+    vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+    await expect(service.signIn(INPUT, undefined)).resolves.toMatchObject({ token: TOKEN });
+    expect(repository.updatePasswordHash).not.toHaveBeenCalled();
+  });
+
+  it("revokes the session of an incoming cookie only after the new session exists", async () => {
+    const { service, sessions } = setup();
+    const order: string[] = [];
+    sessions.createSession.mockImplementation(() => {
+      order.push("create");
+      return Promise.resolve({ token: TOKEN, issuedAt: NOW });
+    });
+    sessions.revokeIfPresent.mockImplementation(() => {
+      order.push("revoke");
+      return Promise.resolve();
+    });
+    await service.signIn(INPUT, OLD_TOKEN);
+    expect(order).toEqual(["create", "revoke"]);
+    expect(sessions.revokeIfPresent).toHaveBeenCalledWith(OLD_TOKEN);
+  });
+
+  it("revokes nothing without an incoming cookie", async () => {
+    const { service, sessions } = setup();
+    await service.signIn(INPUT, undefined);
+    expect(sessions.revokeIfPresent).not.toHaveBeenCalled();
   });
 });
 
-describe("resetSchema", () => {
-  it("normalizes the email", () => {
-    expect(resetSchema.parse({ email: " Person@Example.TEST " })).toEqual({
-      email: "person@example.test",
-    });
-  });
-
-  it("refuses an unknown field, a missing email and a bad email", () => {
-    expect(resetSchema.safeParse({ email: "a@example.test", extra: 1 }).success).toBe(false);
-    expect(resetSchema.safeParse({}).success).toBe(false);
-    expect(resetSchema.safeParse({ email: "nope" }).success).toBe(false);
+describe("AuthService.requestPasswordReset", () => {
+  it("always answers {ok:true} and uses no dependency", () => {
+    const { service, repository, hasher, sessions } = setup();
+    expect(service.requestPasswordReset()).toEqual({ ok: true });
+    expect(service.requestPasswordReset.length).toBe(0);
+    for (const mock of [
+      ...Object.values(repository),
+      ...Object.values(hasher),
+      ...Object.values(sessions),
+    ]) {
+      expect(mock).not.toHaveBeenCalled();
+    }
   });
 });

@@ -1,6 +1,8 @@
 import { Logger } from "@nestjs/common";
+import type { IdGenerator } from "../../common/ids/id-generator.js";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import { Clock } from "../../common/time/clock.js";
+import { Transaction } from "../../database/transaction.js";
 import { hashSessionToken } from "./session-token.js";
 import { SessionService } from "./session.service.js";
 import type { SessionLookup, SessionRepository } from "./session.repository.js";
@@ -9,6 +11,7 @@ const NOW = new Date("2026-03-01T12:00:00.000Z");
 const FIVE_MINUTES_MS = 5 * 60 * 1000;
 const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 const WORKSPACE_ID = parseWorkspaceId("0c2f6a52-6f1d-4d1c-8d55-6a3f1f0c9b22");
+const NEW_SESSION_ID = "5d0f2c1e-3a4b-4c6d-8e7f-9a0b1c2d3e4f";
 
 class FixedClock extends Clock {
   override now(): Date {
@@ -38,10 +41,82 @@ function setup(found: SessionLookup | undefined) {
     touchMemberActivity: vi.fn().mockResolvedValue(1),
     deleteByTokenHash: vi.fn().mockResolvedValue(1),
     updateUserName: vi.fn().mockResolvedValue(1),
+    createSession: vi.fn().mockResolvedValue(undefined),
   };
-  const service = new SessionService(repository as unknown as SessionRepository, new FixedClock());
+  const ids = { newId: vi.fn().mockReturnValue(NEW_SESSION_ID) };
+  const service = new SessionService(
+    repository as unknown as SessionRepository,
+    new FixedClock(),
+    ids as unknown as IdGenerator,
+  );
   return { service, repository };
 }
+
+describe("SessionService.createSession", () => {
+  const userId = "7b0f3f3e-7a43-4c58-9f7c-0d1a5b1f2c11";
+
+  it("stores the hash of a new 43 character token, 7 days from now, and returns the token once", async () => {
+    const { service, repository } = setup(undefined);
+    const created = await service.createSession(WORKSPACE_ID, userId);
+
+    expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(created.issuedAt).toEqual(NOW);
+    expect(repository.createSession).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+      userId,
+      {
+        id: NEW_SESSION_ID,
+        tokenHash: hashSessionToken(created.token),
+        createdAt: NOW,
+        expiresAt: new Date(NOW.getTime() + 7 * 24 * 60 * 60 * 1000),
+      },
+      undefined,
+    );
+    expect(JSON.stringify(repository.createSession.mock.calls)).not.toContain(created.token);
+  });
+
+  it("makes a different token every time", async () => {
+    const { service } = setup(undefined);
+    const first = await service.createSession(WORKSPACE_ID, userId);
+    const second = await service.createSession(WORKSPACE_ID, userId);
+    expect(first.token).not.toBe(second.token);
+  });
+
+  it("passes a transaction on to the repository and nothing else", async () => {
+    const { service, repository } = setup(undefined);
+    const tx = new Transaction();
+    await service.createSession(WORKSPACE_ID, userId, tx);
+    expect(repository.createSession.mock.calls[0]?.[3]).toBe(tx);
+  });
+});
+
+describe("SessionService.revokeIfPresent", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("deletes by the hash of the token", async () => {
+    const { service, repository } = setup(undefined);
+    await service.revokeIfPresent(TOKEN);
+    expect(repository.deleteByTokenHash).toHaveBeenCalledWith(hashSessionToken(TOKEN));
+  });
+
+  it("never throws, and logs only the code", async () => {
+    const secretText = "password authentication failed for user db_admin";
+    const { service, repository } = setup(undefined);
+    repository.deleteByTokenHash.mockRejectedValue(
+      Object.assign(new Error(secretText), { code: "28P01" }),
+    );
+    const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+
+    await expect(service.revokeIfPresent(TOKEN)).resolves.toBeUndefined();
+
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("28P01");
+    expect(logged).not.toContain(secretText);
+    expect(logged).not.toContain(TOKEN);
+  });
+});
 
 describe("SessionService.authenticate", () => {
   afterEach(() => {
