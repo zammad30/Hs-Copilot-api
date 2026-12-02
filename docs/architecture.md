@@ -54,7 +54,7 @@ src/
     schema/               Drizzle table definitions, one file per table: <name>.table.ts
   modules/
     health/               GET /health
-    plans/                GET /plans (constants only)
+    plans/                GET /plans (constants only, PlanCatalog exported). Plan ids live in common/plans/plan-id.ts, shared with the workspaces.plan CHECK
     rate-limit/           database counters for the auth routes and the middleware that applies them (first import of AppModule since task 3g-1)
     auth/                 PasswordHasher (task 3c, joins AuthModule in 3g), sign-in, sign-out, reset, sessions, AuthGuard (see section 12)
     onboarding/           POST /auth/sign-up, POST /auth/accept-invite
