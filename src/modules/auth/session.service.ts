@@ -4,21 +4,90 @@ import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import { SESSION_MAX_AGE_SECONDS } from "../../common/http/session-cookie.js";
 import type { AuthenticatedUser } from "../../common/http/request-user.js";
 import { Clock } from "../../common/time/clock.js";
-import { hashSessionToken } from "./session-token.js";
+import { IdGenerator } from "../../common/ids/id-generator.js";
+import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import type { Transaction } from "../../database/transaction.js";
+import { generateSessionToken, hashSessionToken } from "./session-token.js";
 import { SessionRepository } from "./session.repository.js";
 import type { SessionLookup } from "./session.repository.js";
 
 export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 export const SESSION_LIFETIME_MS = SESSION_MAX_AGE_SECONDS * 1000;
+export const SESSION_SWEEP_INTERVAL_MS = 60_000;
+export const SESSION_SWEEP_BATCH_SIZE = 100;
+
+export interface CreatedSession {
+  // Goes into the cookie once. Never log it or put it in a body.
+  readonly token: string;
+  readonly issuedAt: Date;
+}
 
 @Injectable()
 export class SessionService {
   private readonly logger = new Logger(SessionService.name);
+  private lastSweepAt: number | undefined;
 
   constructor(
     private readonly repository: SessionRepository,
     private readonly clock: Clock,
+    private readonly ids: IdGenerator,
   ) {}
+
+  // Makes a session for this user with a new random token. The token is returned
+  // once (for the cookie) and only its hash is stored. issuedAt is the time of
+  // the row, so the cookie can use the same time. A transaction, when given, is
+  // only passed on to the repository.
+  async createSession(
+    workspaceId: WorkspaceId,
+    userId: string,
+    tx?: Transaction,
+  ): Promise<CreatedSession> {
+    const issuedAt = this.clock.now();
+    const token = generateSessionToken();
+    await this.repository.createSession(
+      workspaceId,
+      userId,
+      {
+        id: this.ids.newId(),
+        tokenHash: hashSessionToken(token),
+        createdAt: issuedAt,
+        expiresAt: new Date(issuedAt.getTime() + SESSION_LIFETIME_MS),
+      },
+      tx,
+    );
+    return { token, issuedAt };
+  }
+
+  // Removes a small batch of expired sessions, at most once a minute per process
+  // (time from the Clock). Never rejects: a failure is logged by code only. The
+  // minute starts before the delete, so a failing sweep is not retried at once.
+  // The throttle only saves work, correctness does not depend on it, so a restart
+  // that forgets it is fine.
+  async sweepExpiredIfDue(): Promise<void> {
+    const now = this.clock.now();
+    if (
+      this.lastSweepAt !== undefined &&
+      now.getTime() - this.lastSweepAt < SESSION_SWEEP_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.lastSweepAt = now.getTime();
+    try {
+      await this.repository.deleteExpired(now, SESSION_SWEEP_BATCH_SIZE);
+    } catch (error) {
+      this.logger.warn(`Expired session sweep failed (code ${this.codeOf(error)})`);
+    }
+  }
+
+  // Deletes the session of a cookie that came with a sign-in. Best effort: a
+  // failure is logged by code only and never reaches the caller.
+  async revokeIfPresent(token: string): Promise<void> {
+    try {
+      await this.repository.deleteByTokenHash(hashSessionToken(token));
+    } catch (error) {
+      this.logger.warn(`Previous session could not be deleted (code ${this.codeOf(error)})`);
+    }
+  }
 
   // Returns the user of a valid session, or undefined for an unknown, expired
   // or removed one. The token is never logged or returned.
@@ -51,6 +120,22 @@ export class SessionService {
     } catch (error) {
       this.logger.warn(`Sign-out could not delete the session (code ${this.codeOf(error)})`);
       throw new AppError(503, "service_unavailable", "Service unavailable");
+    }
+  }
+
+  // Renames the signed-in user. The user comes from the guard, so the ids are
+  // never the client's. The copies of the old name in audit entries and
+  // createdBy stay as they are (contract).
+  async updateUserName(user: AuthenticatedUser, name: string): Promise<void> {
+    const changed = await this.repository.updateUserName(
+      user.workspaceId,
+      user.userId,
+      name,
+      this.clock.now(),
+    );
+    if (changed === 0) {
+      // The user was removed between the guard and this update.
+      throw new AppError(401, "unauthenticated", "Authentication required");
     }
   }
 

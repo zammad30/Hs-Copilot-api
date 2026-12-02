@@ -2,7 +2,6 @@ import http from "node:http";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { TEST_ORIGIN, createTestApp } from "./support/create-test-app.js";
-import { FakeAuthRoutesModule } from "./support/rate-limit-routes.module.js";
 import { testRequest } from "./support/test-request.js";
 import { TestRoutesModule } from "./support/test-routes.module.js";
 
@@ -15,7 +14,7 @@ describe("Origin check (e2e)", () => {
   let app: NestExpressApplication;
 
   beforeAll(async () => {
-    app = await createTestApp({ extraModules: [TestRoutesModule, FakeAuthRoutesModule] });
+    app = await createTestApp({ extraModules: [TestRoutesModule] });
   });
 
   afterAll(async () => {
@@ -27,11 +26,11 @@ describe("Origin check (e2e)", () => {
       await testRequest(app).post(VALIDATE_URL).send({ name: "a" }).expect(201);
     });
 
-    it("passes on a public route (sign-in)", async () => {
-      await testRequest(app)
-        .post(SIGN_IN_URL)
-        .send({ email: "a@example.test", password: "x" })
-        .expect(200);
+    // Sign-out is public and not rate limited, so this app (fake database) needs
+    // no counter. Sign-in is rate limited and would reach the database, so its
+    // allowed-Origin case lives in test/sign-in.e2e-spec.ts.
+    it("passes on a public route (sign-out)", async () => {
+      await testRequest(app).post("/api/v1/auth/sign-out").expect(204);
     });
 
     it("lets PUT, PATCH and DELETE reach routing, which answers 404 for a route without them", async () => {

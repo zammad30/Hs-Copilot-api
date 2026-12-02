@@ -1,9 +1,9 @@
 import { sql } from "drizzle-orm";
 import { check, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { PLAN_IDS } from "../../common/plans/plan-id.js";
 import { isOneOf } from "./check-helpers.js";
 
 export const JURISDICTIONS = ["US_HTS", "EU_CN", "UK_UKGT", "CA_CCT", "AU_WT", "TR_GTIP"] as const;
-export const PLAN_IDS = ["free", "solo", "team"] as const;
 
 export const workspaces = pgTable(
   "workspaces",

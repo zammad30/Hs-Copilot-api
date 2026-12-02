@@ -1,8 +1,11 @@
 import { Module } from "@nestjs/common";
 import { AuthModule } from "./modules/auth/auth.module.js";
 import { HealthModule } from "./modules/health/health.module.js";
+import { MeModule } from "./modules/me/me.module.js";
+import { PlansModule } from "./modules/plans/plans.module.js";
+import { RateLimitModule } from "./modules/rate-limit/rate-limit.module.js";
 
 @Module({
-  imports: [HealthModule, AuthModule],
+  imports: [RateLimitModule, HealthModule, AuthModule, MeModule, PlansModule],
 })
 export class AppModule {}

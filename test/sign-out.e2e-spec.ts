@@ -5,7 +5,6 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sessions } from "../src/database/schema/sessions.table.js";
 import { SessionRepository } from "../src/modules/auth/session.repository.js";
-import { RateLimitModule } from "../src/modules/rate-limit/rate-limit.module.js";
 import { AuthProbeRoutesModule } from "./support/auth-probe-routes.module.js";
 import { createTestApp } from "./support/create-test-app.js";
 import { FakeClock } from "./support/fake-clock.js";
@@ -40,7 +39,7 @@ describe("POST /auth/sign-out (e2e)", () => {
     app = await createTestApp({
       databaseUrl: database.url,
       clock,
-      extraModules: [RateLimitModule, AuthProbeRoutesModule],
+      extraModules: [AuthProbeRoutesModule],
     });
   });
 

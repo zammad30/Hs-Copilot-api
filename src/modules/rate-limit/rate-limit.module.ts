@@ -6,8 +6,7 @@ import { RateLimitRepository } from "./rate-limit.repository.js";
 import { RATE_LIMITED_ROUTES } from "./rate-limit.routes.js";
 import { RateLimitService } from "./rate-limit.service.js";
 
-// Not imported by AppModule yet: task 3g adds it together with the first real
-// route (sign-in). Until then only tests import it.
+// The first import of AppModule (task 3g-1).
 @Module({
   imports: [ClockModule],
   providers: [RateLimitRepository, RateLimitService],
