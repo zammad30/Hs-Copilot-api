@@ -45,6 +45,15 @@ export interface NewSession {
   readonly expiresAt: Date;
 }
 
+export interface NewUser {
+  // The member id (contract version 3).
+  readonly id: string;
+  readonly email: string;
+  readonly name: string;
+  readonly passwordHash: string;
+  readonly createdAt: Date;
+}
+
 function toRole(value: string): Role {
   const role = ROLES.find((candidate) => candidate === value);
   if (role === undefined) {
@@ -175,6 +184,22 @@ export class SessionRepository {
       createdAt: session.createdAt,
       lastUsedAt: session.createdAt,
       expiresAt: session.expiresAt,
+    });
+  }
+
+  // Inserts the users row of a member (same id, same email: the composite
+  // foreign key needs the member row to exist first). The hash is opaque here and
+  // never logged. Takes an optional transaction, so sign-up and accept-invite can
+  // create it inside their own.
+  async insertUser(workspaceId: WorkspaceId, user: NewUser, tx?: Transaction): Promise<void> {
+    await executorOf(this.db, tx).insert(users).values({
+      id: user.id,
+      workspaceId,
+      email: user.email,
+      name: user.name,
+      passwordHash: user.passwordHash,
+      createdAt: user.createdAt,
+      updatedAt: user.createdAt,
     });
   }
 
