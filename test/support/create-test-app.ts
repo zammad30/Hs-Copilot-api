@@ -9,7 +9,11 @@ import type { FakeClock } from "./fake-clock.js";
 
 export const TEST_DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 
+// The one allowed frontend origin of a test app unless the test passes its own.
+export const TEST_ORIGIN = "https://app.example.test";
+
 export interface TestAppOptions {
+  // Default: [TEST_ORIGIN]. An empty list means every non-GET request gets 403.
   corsOrigins?: readonly string[];
   extraModules?: Type<unknown>[];
   databaseExecute?: FakeExecute;
@@ -27,7 +31,7 @@ export interface TestAppOptions {
 export async function createTestApp(options: TestAppOptions = {}): Promise<NestExpressApplication> {
   const config = loadEnv({
     NODE_ENV: "test",
-    CORS_ORIGINS: (options.corsOrigins ?? []).join(","),
+    CORS_ORIGINS: (options.corsOrigins ?? [TEST_ORIGIN]).join(","),
     DATABASE_URL: options.databaseUrl ?? TEST_DATABASE_URL,
     TRUST_PROXY_HOPS: String(options.trustProxyHops ?? 0),
   });

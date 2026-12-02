@@ -2,6 +2,7 @@ import { Body, Controller, HttpCode, Module, Post } from "@nestjs/common";
 import { APP_GUARD } from "@nestjs/core";
 import type { CanActivate } from "@nestjs/common";
 import { z } from "zod";
+import { Public } from "../../src/common/decorators/public.decorator.js";
 import { AppError } from "../../src/common/errors/app-error.js";
 import { strictObject } from "../../src/common/pipes/strict-object.js";
 
@@ -11,6 +12,7 @@ type SignInBody = z.infer<typeof signInSchema>;
 // Stand-ins for the four real auth routes, which come in tasks 3g, 3i and 3l.
 // Delete this file when the real controllers have their own rate limit e2e tests.
 // Sign-in has a strict body schema, so a test can see a 422.
+@Public()
 @Controller("auth")
 class FakeAuthController {
   @Post("sign-in")
