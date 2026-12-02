@@ -3,7 +3,6 @@ import type { Type } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { Logger } from "@nestjs/common";
-import { RateLimitModule } from "../src/modules/rate-limit/rate-limit.module.js";
 import { RateLimitRepository } from "../src/modules/rate-limit/rate-limit.repository.js";
 import { createTestApp } from "./support/create-test-app.js";
 import { FakeClock } from "./support/fake-clock.js";
@@ -16,9 +15,13 @@ import { testRequest } from "./support/test-request.js";
 import type { TestDatabase } from "./support/test-database.js";
 import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
-const SIGN_IN = "/api/v1/auth/sign-in";
-const VALID_BODY = { email: "person@example.test", password: "any-password" };
-const INVALID_BODY = { email: "not-an-email", password: "" };
+// The generic limit tests use the real POST /auth/reset: public, always 200 for
+// a valid body, and it needs no user. Sign-up and accept-invite are still fake
+// routes, and so is sign-in until task 3g-2.
+const RESET = "/api/v1/auth/reset";
+const FAKE_SIGN_IN = "/api/v1/auth/sign-in";
+const VALID_BODY = { email: "person@example.test" };
+const INVALID_BODY = { email: "not-an-email" };
 const LIMIT = 10;
 const WINDOW_MS = 15 * 60 * 1000;
 
@@ -43,6 +46,7 @@ describe("rate limit on the auth routes (e2e)", () => {
     await Promise.all(apps.splice(0).map((app) => app.close()));
   });
 
+  // RateLimitModule is the first import of AppModule, so it is always there.
   async function build(
     options: {
       clock?: FakeClock;
@@ -54,14 +58,14 @@ describe("rate limit on the auth routes (e2e)", () => {
       databaseUrl: database.url,
       clock: options.clock,
       trustProxyHops: options.trustProxyHops,
-      extraModules: options.modules ?? [RateLimitModule, FakeAuthRoutesModule],
+      extraModules: options.modules ?? [FakeAuthRoutesModule],
     });
     apps.push(app);
     return app;
   }
 
-  function signIn(app: NestExpressApplication, forwardedFor?: string): request.Test {
-    const call = testRequest(app).post(SIGN_IN).send(VALID_BODY);
+  function reset(app: NestExpressApplication, forwardedFor?: string): request.Test {
+    const call = testRequest(app).post(RESET).send(VALID_BODY);
     return forwardedFor === undefined ? call : call.set("X-Forwarded-For", forwardedFor);
   }
 
@@ -73,10 +77,10 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("lets 10 requests through and answers the 11th with 429 and Retry-After", async () => {
       const app = await build({ clock: new FakeClock() });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app).expect(200, { ok: true });
+        await reset(app).expect(200, { ok: true });
       }
 
-      const response = await signIn(app).expect(429);
+      const response = await reset(app).expect(429);
 
       expect(response.headers["retry-after"]).toBe("900");
       expect(response.headers["x-request-id"]).toBeDefined();
@@ -93,66 +97,70 @@ describe("rate limit on the auth routes (e2e)", () => {
       const clock = new FakeClock();
       const app = await build({ clock });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app).expect(200);
+        await reset(app).expect(200);
       }
 
       clock.advance(300_000);
-      const middle = await signIn(app).expect(429);
+      const middle = await reset(app).expect(429);
       expect(middle.headers["retry-after"]).toBe("600");
       expect(middle.body.error.details).toEqual({ retryAfterSeconds: 600 });
 
       clock.advance(WINDOW_MS - 300_000 - 1_000);
-      expect((await signIn(app).expect(429)).headers["retry-after"]).toBe("1");
+      expect((await reset(app).expect(429)).headers["retry-after"]).toBe("1");
 
       clock.advance(1_000);
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app).expect(200);
+        await reset(app).expect(200);
       }
-      await signIn(app).expect(429);
+      await reset(app).expect(429);
     });
 
     it("counts a request that the route rejects as well as one that succeeds", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await testRequest(app).post(SIGN_IN).send(INVALID_BODY).expect(422);
+        await testRequest(app).post(RESET).send(INVALID_BODY).expect(422);
       }
-      await signIn(app).expect(429);
+      await reset(app).expect(429);
     });
 
     it("does not count a request that the Origin check refused", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT + 5; attempt += 1) {
         await request(app.getHttpServer())
-          .post(SIGN_IN)
+          .post(RESET)
           .set("Origin", "https://evil.example.test")
           .send(VALID_BODY)
           .expect(403);
       }
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app).expect(200);
+        await reset(app).expect(200);
       }
-      await signIn(app).expect(429);
+      await reset(app).expect(429);
     });
 
     it("keeps one bucket per route", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app).expect(200);
+        await reset(app).expect(200);
       }
-      await signIn(app).expect(429);
+      await reset(app).expect(429);
 
-      for (const path of ["sign-up", "reset", "accept-invite"]) {
-        const http = testRequest(app);
+      const others: [string, object][] = [
+        [FAKE_SIGN_IN, { email: "person@example.test", password: "x" }],
+        ["/api/v1/auth/sign-up", {}],
+        ["/api/v1/auth/accept-invite", {}],
+      ];
+      for (const [path, body] of others) {
         for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-          await http.post(`/api/v1/auth/${path}`).send({}).expect(200);
+          await testRequest(app).post(path).send(body).expect(200);
         }
-        await testRequest(app).post(`/api/v1/auth/${path}`).send({}).expect(429);
+        await testRequest(app).post(path).send(body).expect(429);
       }
     });
 
     it("lets exactly 10 of 20 parallel requests through", async () => {
       const app = await build();
-      const results = await statuses(Array.from({ length: 20 }, () => signIn(app)));
+      const results = await statuses(Array.from({ length: 20 }, () => reset(app)));
       expect(results.filter((status) => status === 200)).toHaveLength(LIMIT);
       expect(results.filter((status) => status === 429)).toHaveLength(LIMIT);
     });
@@ -160,9 +168,9 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("does not count a GET, and does not limit routes outside the four", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT + 2; attempt += 1) {
-        await testRequest(app).get(SIGN_IN).expect(404);
+        await testRequest(app).get(RESET).expect(404);
       }
-      await signIn(app).expect(200);
+      await reset(app).expect(200);
     });
   });
 
@@ -170,30 +178,26 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("answers 429 before 422 on a bad body", async () => {
       const app = await build();
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await testRequest(app).post(SIGN_IN).send(INVALID_BODY).expect(422);
+        await testRequest(app).post(RESET).send(INVALID_BODY).expect(422);
       }
-      const response = await testRequest(app).post(SIGN_IN).send(INVALID_BODY);
+      const response = await testRequest(app).post(RESET).send(INVALID_BODY);
       expect(response.status).toBe(429);
       expect(response.body.error.code).toBe("rate_limited");
     });
 
-    it.each([
-      [
-        "guard module first",
-        [AlwaysUnauthenticatedGuardModule, RateLimitModule, FakeAuthRoutesModule],
-      ],
-      [
-        "guard module last",
-        [RateLimitModule, FakeAuthRoutesModule, AlwaysUnauthenticatedGuardModule],
-      ],
-    ])("answers 429 before 401 when the 401 guard is imported %s", async (_name, modules) => {
-      const app = await build({ modules });
+    // RateLimitModule is always imported before the extra modules, so this test
+    // covers one import order only. createApp always builds AppModule, so an app
+    // with the guard first cannot be built (docs/architecture.md, section 12).
+    it("answers 429 before 401 when a guard answers 401 to every request", async () => {
+      const app = await build({
+        modules: [FakeAuthRoutesModule, AlwaysUnauthenticatedGuardModule],
+      });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        const response = await signIn(app);
+        const response = await reset(app);
         expect(response.status).toBe(401);
         expect(response.body.error.code).toBe("unauthenticated");
       }
-      const response = await signIn(app);
+      const response = await reset(app);
       expect(response.status).toBe(429);
       expect(response.body.error.code).toBe("rate_limited");
     });
@@ -201,21 +205,21 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("answers 400 and 413 from the body parser first, and does not count those requests", async () => {
       const app = await build();
       for (let attempt = 1; attempt < LIMIT; attempt += 1) {
-        await signIn(app).expect(200);
+        await reset(app).expect(200);
       }
 
       await testRequest(app)
-        .post(SIGN_IN)
+        .post(RESET)
         .set("Content-Type", "application/json")
         .send("{bad")
         .expect(400);
       await testRequest(app)
-        .post(SIGN_IN)
-        .send({ email: "a@example.test", password: "x".repeat(200_000) })
+        .post(RESET)
+        .send({ email: "a@example.test", filler: "x".repeat(200_000) })
         .expect(413);
 
-      await signIn(app).expect(200);
-      await signIn(app).expect(429);
+      await reset(app).expect(200);
+      await reset(app).expect(429);
     });
   });
 
@@ -223,56 +227,56 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("ignores X-Forwarded-For with 0 hops, so one client cannot make new buckets", async () => {
       const app = await build({ trustProxyHops: 0 });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app, `198.51.100.${attempt}`).expect(200);
+        await reset(app, `198.51.100.${attempt}`).expect(200);
       }
-      await signIn(app, "198.51.100.99").expect(429);
+      await reset(app, "198.51.100.99").expect(429);
     });
 
     it("uses the address from the proxy with 1 hop, one bucket per address", async () => {
       const app = await build({ trustProxyHops: 1 });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app, "198.51.100.1").expect(200);
+        await reset(app, "198.51.100.1").expect(200);
       }
-      await signIn(app, "198.51.100.1").expect(429);
-      await signIn(app, "198.51.100.2").expect(200);
+      await reset(app, "198.51.100.1").expect(429);
+      await reset(app, "198.51.100.2").expect(200);
     });
 
     it("cannot be moved to another bucket by a spoofed header", async () => {
       const app = await build({ trustProxyHops: 1 });
       // The proxy appends the real address (198.51.100.1) on the right.
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app, `10.0.0.${attempt}, 198.51.100.1`).expect(200);
+        await reset(app, `10.0.0.${attempt}, 198.51.100.1`).expect(200);
       }
-      await signIn(app, "203.0.113.50, 198.51.100.1").expect(429);
-      await signIn(app, "198.51.100.1").expect(429);
-      await signIn(app, "10.0.0.1, 198.51.100.2").expect(200);
+      await reset(app, "203.0.113.50, 198.51.100.1").expect(429);
+      await reset(app, "198.51.100.1").expect(429);
+      await reset(app, "10.0.0.1, 198.51.100.2").expect(200);
     });
 
     it("keeps the same bucket for the IPv4 and the mapped IPv6 spelling of an address", async () => {
       const app = await build({ trustProxyHops: 1 });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app, attempt % 2 === 0 ? "198.51.100.1" : "::ffff:198.51.100.1").expect(200);
+        await reset(app, attempt % 2 === 0 ? "198.51.100.1" : "::ffff:198.51.100.1").expect(200);
       }
-      await signIn(app, "198.51.100.1").expect(429);
+      await reset(app, "198.51.100.1").expect(429);
     });
 
     it("shares one bucket per IPv6 /64", async () => {
       const app = await build({ trustProxyHops: 1 });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
-        await signIn(app, `2001:db8:1:2::${attempt.toString(16)}`).expect(200);
+        await reset(app, `2001:db8:1:2::${attempt.toString(16)}`).expect(200);
       }
-      await signIn(app, "2001:db8:1:2:ffff::1").expect(429);
-      await signIn(app, "2001:db8:1:3::1").expect(200);
+      await reset(app, "2001:db8:1:2:ffff::1").expect(429);
+      await reset(app, "2001:db8:1:3::1").expect(200);
     });
   });
 
   describe("what is stored", () => {
     it("keeps only hashes, never an address", async () => {
       const app = await build({ trustProxyHops: 1 });
-      await signIn(app, "203.0.113.7").expect(200);
-      await signIn(app).expect(200);
+      await reset(app, "203.0.113.7").expect(200);
+      await reset(app).expect(200);
       await testRequest(app)
-        .post("/api/v1/auth/reset")
+        .post("/api/v1/auth/sign-up")
         .set("X-Forwarded-For", "2001:db8:1:2::9")
         .send({})
         .expect(200);
@@ -292,7 +296,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       for (const address of ["203.0.113.7", "127.0.0.1", "2001", "db8", "::ffff"]) {
         expect(everything).not.toContain(address);
       }
-      const expectedKey = createHash("sha256").update("sign-in:203.0.113.7").digest("hex");
+      const expectedKey = createHash("sha256").update("reset:203.0.113.7").digest("hex");
       expect(result.rows.map((row) => row.key_hash)).toContain(expectedKey);
     });
   });
@@ -308,11 +312,11 @@ describe("rate limit on the auth routes (e2e)", () => {
     it("removes rows whose window ended and keeps the live ones, after the response", async () => {
       const clock = new FakeClock();
       const app = await build({ clock, trustProxyHops: 1 });
-      await signIn(app, "198.51.100.1").expect(200);
+      await reset(app, "198.51.100.1").expect(200);
       expect(await countRows()).toBe(1);
 
       clock.advance(WINDOW_MS + 60_000);
-      await signIn(app, "198.51.100.2").expect(200);
+      await reset(app, "198.51.100.2").expect(200);
 
       await vi.waitFor(async () => {
         expect(await countRows()).toBe(1);
@@ -321,16 +325,16 @@ describe("rate limit on the auth routes (e2e)", () => {
         "SELECT key_hash FROM rate_limits",
       );
       expect(remaining.rows[0]?.key_hash).toBe(
-        createHash("sha256").update("sign-in:198.51.100.2").digest("hex"),
+        createHash("sha256").update("reset:198.51.100.2").digest("hex"),
       );
     });
 
     it("keeps a row whose window has not ended", async () => {
       const clock = new FakeClock();
       const app = await build({ clock, trustProxyHops: 1 });
-      await signIn(app, "198.51.100.1").expect(200);
+      await reset(app, "198.51.100.1").expect(200);
       clock.advance(WINDOW_MS - 1_000);
-      await signIn(app, "198.51.100.2").expect(200);
+      await reset(app, "198.51.100.2").expect(200);
       const repository = app.get(RateLimitRepository, { strict: false });
       // The cutoff the service uses: one window before now.
       const deleted = await repository.deleteExpired(
@@ -350,7 +354,7 @@ describe("rate limit on the auth routes (e2e)", () => {
         .mockRejectedValue(Object.assign(new Error("password=hunter2"), { code: "57P01" }));
       const errorLog = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
 
-      await signIn(app).expect(200, { ok: true });
+      await reset(app).expect(200, { ok: true });
 
       await vi.waitFor(() => {
         expect(failing).toHaveBeenCalledTimes(1);
@@ -368,7 +372,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       vi.spyOn(repository, "hit").mockRejectedValue(new Error("password=hunter2 host=db.internal"));
       vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
 
-      const response = await signIn(app);
+      const response = await reset(app);
 
       // 500 until open item 12 maps database failures to 503 for every repository.
       expect(response.status).toBe(500);

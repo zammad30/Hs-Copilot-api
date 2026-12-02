@@ -3,6 +3,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { ClockModule } from "../../common/time/clock.module.js";
 import { AuthController } from "./auth.controller.js";
 import { AuthGuard } from "./auth.guard.js";
+import { AuthService } from "./auth.service.js";
 import { SessionRepository } from "./session.repository.js";
 import { SessionService } from "./session.service.js";
 
@@ -10,7 +11,12 @@ import { SessionService } from "./session.service.js";
 @Module({
   imports: [ClockModule],
   controllers: [AuthController],
-  providers: [SessionRepository, SessionService, { provide: APP_GUARD, useClass: AuthGuard }],
+  providers: [
+    AuthService,
+    SessionRepository,
+    SessionService,
+    { provide: APP_GUARD, useClass: AuthGuard },
+  ],
   exports: [SessionService],
 })
 export class AuthModule {}

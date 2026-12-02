@@ -27,11 +27,11 @@ describe("Origin check (e2e)", () => {
       await testRequest(app).post(VALIDATE_URL).send({ name: "a" }).expect(201);
     });
 
-    it("passes on a public route (sign-in)", async () => {
-      await testRequest(app)
-        .post(SIGN_IN_URL)
-        .send({ email: "a@example.test", password: "x" })
-        .expect(200);
+    // Sign-out is public and not rate limited, so this app (fake database) needs
+    // no counter. The fake sign-in route is rate limited since 3g-1 and would
+    // reach the database.
+    it("passes on a public route (sign-out)", async () => {
+      await testRequest(app).post("/api/v1/auth/sign-out").expect(204);
     });
 
     it("lets PUT, PATCH and DELETE reach routing, which answers 404 for a route without them", async () => {

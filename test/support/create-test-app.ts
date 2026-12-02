@@ -22,6 +22,8 @@ export interface TestAppOptions {
   databaseUrl?: string;
   // TRUST_PROXY_HOPS. Default 0.
   trustProxyHops?: number;
+  // PASSWORD_HASH_LOG_N. Default 10 (N=1024), so tests that hash stay fast.
+  passwordHashLogN?: number;
   // Takes over the time of the app's Clock. The app must have a module that
   // imports ClockModule, otherwise there is no Clock to take over.
   clock?: FakeClock;
@@ -34,6 +36,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<NestE
     CORS_ORIGINS: (options.corsOrigins ?? [TEST_ORIGIN]).join(","),
     DATABASE_URL: options.databaseUrl ?? TEST_DATABASE_URL,
     TRUST_PROXY_HOPS: String(options.trustProxyHops ?? 0),
+    PASSWORD_HASH_LOG_N: String(options.passwordHashLogN ?? 10),
   });
   const app = await createApp(config, {
     extraModules: options.extraModules,

@@ -9,7 +9,8 @@ import { strictObject } from "../../src/common/pipes/strict-object.js";
 const signInSchema = strictObject({ email: z.email(), password: z.string().min(1) });
 type SignInBody = z.infer<typeof signInSchema>;
 
-// Stand-ins for the four real auth routes, which come in tasks 3g, 3i and 3l.
+// Stand-ins for the auth routes that do not exist yet: sign-in (3g-2), sign-up
+// (3i) and accept-invite (3l). POST /auth/reset is real since 3g-1.
 // Delete this file when the real controllers have their own rate limit e2e tests.
 // Sign-in has a strict body schema, so a test can see a 422.
 @Public()
@@ -24,12 +25,6 @@ class FakeAuthController {
   @Post("sign-up")
   @HttpCode(200)
   signUp(): { ok: true } {
-    return { ok: true };
-  }
-
-  @Post("reset")
-  @HttpCode(200)
-  reset(): { ok: true } {
     return { ok: true };
   }
 
@@ -49,7 +44,8 @@ class AlwaysUnauthenticatedGuard implements CanActivate {
   }
 }
 
-// An APP_GUARD that answers 401 to everything. Import it before or after the
-// rate limit module to prove that the order of modules does not matter.
+// An APP_GUARD that answers 401 to everything, to show that the rate limit
+// answers 429 before it. It is imported after RateLimitModule (the first import
+// of AppModule), so only that order is tested.
 @Module({ providers: [{ provide: APP_GUARD, useClass: AlwaysUnauthenticatedGuard }] })
 export class AlwaysUnauthenticatedGuardModule {}
