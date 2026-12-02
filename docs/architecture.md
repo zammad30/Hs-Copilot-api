@@ -59,9 +59,9 @@ src/
     auth/                 PasswordHasher (task 3c, joins AuthModule in 3g), sign-in, sign-out, reset, sessions, AuthGuard (see section 12)
     onboarding/           POST /auth/sign-up, POST /auth/accept-invite
     me/                   GET/PATCH /me
-    workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4)
-    members/              members, invites, roles
-    review-rules/         GET/PUT /review-rules
+    workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4). Since task 3i-1: WorkspaceRepository.insert and WorkspacesService.createFree, exported service only
+    members/              members, invites, roles. Since task 3i-1: MemberRepository.insertActive and MembersService.createFirstAdmin, exported service only
+    review-rules/         GET/PUT /review-rules. Since task 3i-1: ReviewRulesRepository.insert, ReviewRulesService.createDefaults and DEFAULT_REVIEW_RULES, exported service only
     classifications/      CRUD, decisions, audit trail, path, expiry
     agent-runs/           run state, polling, answers
     batches/              CSV upload, progress, pause, resume, bulk approve
@@ -150,6 +150,7 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 - **Database access:** `DatabaseModule.forRoot(config.database)` provides the `DATABASE` token (the Drizzle handle). Only repositories inject it. The pool is internal to the module and is closed in `onApplicationShutdown`. Production `DATABASE_URL` must use `sslmode=verify-full`. Tests replace the module through the `databaseModuleForTests` option of `createApp` until the Docker harness exists (2e).
 - **Identity schema (2f):** `users.id` is the member id. `users` has a composite foreign key `(workspace_id, id, email)` to `members` with no cascade, so a member row cannot be deleted while its user row exists: the service deletes the user first (its sessions go with it), then the member. `users.email` is unique across all workspaces, `members` is unique per workspace only, so one email can be invited in two workspaces but can become a user in only one (the second accept is `email_taken`). `sessions` has a composite foreign key `(workspace_id, user_id)` to `users` with `ON DELETE CASCADE` and stores only the SHA-256 hash of the token, plus `created_at`, `expires_at` (sliding) and `last_used_at` (lets the service move `expires_at` at most every few minutes). `review_rules` has one row per workspace (the workspace id is the primary key). `members_invite_state` is the step 1 rule: an invited member has a token hash and an expiry and no `last_active_at`, an active member has no token hash and no expiry and may have a null `last_active_at` (the contract sets it at sign-up and accept, the service does that). Deleting a workspace cascades to every table above. The last-admin trigger (`HS001`, migration `0002_last_admin_trigger`) locks the workspace row with `FOR NO KEY UPDATE`, so two concurrent removals are serialized, and it lets the cascade of a workspace delete through. Uniqueness of `second_approver_chapters` is checked by the service, a CHECK cannot compare array elements.
 - **Phase 2 tables:** `workspaces`, `users`, `members` (with invites), `sessions`, `review_rules`. `usage_counters` is deferred to Phase 4 (it needs the usage rules of open item 11). Phase 3 adds `rate_limits` (key hash, window start, count, in task 3d). Other tables come with their phase. There is no batch items table: `classifications.batch_id` and `batch_row` do the same job.
+- **Insert-only repositories for sign-up (3i-1):** `WorkspaceRepository.insert`, `MemberRepository.insertActive`, `ReviewRulesRepository.insert` and `SessionRepository.insertUser` (auth owns `users`) each take `workspaceId` first (on a workspace's own insert it is the new row's primary key) and an optional `tx` last, and have no reads. The three new modules export only a thin service (`createFree`, `createFirstAdmin`, `createDefaults`), never the repository, and are not in `AppModule` until the onboarding module of task 3i-2 imports them.
 
 ## 11. Decisions log
 
