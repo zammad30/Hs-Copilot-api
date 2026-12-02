@@ -290,6 +290,18 @@ export class SessionRepository {
     return changed.length;
   }
 
+  // Removing a member (DELETE /members/:id). Deletes the users row of this one
+  // user, and its sessions go with it (ON DELETE CASCADE). Takes an optional
+  // transaction: the caller deletes the member row right after, in the same one.
+  // Returns the rows deleted.
+  async deleteUser(workspaceId: WorkspaceId, userId: string, tx?: Transaction): Promise<number> {
+    const deleted = await executorOf(this.db, tx)
+      .delete(users)
+      .where(and(eq(users.workspaceId, workspaceId), eq(users.id, userId)))
+      .returning({ id: users.id });
+    return deleted.length;
+  }
+
   // The sweep: removes at most `limit` sessions whose expiry has passed. A
   // table-wide delete without workspaceId (docs/architecture.md section 4, rule
   // 1): it reads no tenant data, and the rows it removes could not be used

@@ -125,6 +125,18 @@ export class AuthService {
     };
   }
 
+  // Called by members (downward) when it removes an active member: deletes the
+  // user and, by cascade, every session of that user, inside the caller's
+  // transaction. The caller deletes the member row afterwards, because the
+  // foreign key from users to members has no cascade.
+  async deleteUserAndSessions(
+    workspaceId: WorkspaceId,
+    userId: string,
+    tx: Transaction,
+  ): Promise<void> {
+    await this.repository.deleteUser(workspaceId, userId, tx);
+  }
+
   // Demo mode (docs/decisions.md): the answer is the same for every email, no
   // email is sent and there is no second step. It takes no email and reads no
   // dependency, so it cannot tell whether an address exists.

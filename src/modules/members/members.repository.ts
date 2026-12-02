@@ -153,6 +153,18 @@ export class MemberRepository {
     return changed.length;
   }
 
+  // Deletes the members row. For an active member the users row must be deleted
+  // first (the foreign key has no cascade), the service does that in the same
+  // transaction. The last-admin trigger can refuse (SQLSTATE HS001). Returns the
+  // rows deleted.
+  async deleteById(workspaceId: WorkspaceId, memberId: string, tx?: Transaction): Promise<number> {
+    const deleted = await executorOf(this.db, tx)
+      .delete(members)
+      .where(and(eq(members.workspaceId, workspaceId), eq(members.id, memberId)))
+      .returning({ id: members.id });
+    return deleted.length;
+  }
+
   // Every member of the workspace, invited ones included (same set as listPage).
   async count(workspaceId: WorkspaceId, tx?: Transaction): Promise<number> {
     const rows = await executorOf(this.db, tx)

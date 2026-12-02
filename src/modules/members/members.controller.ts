@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Query } from "@nestjs/common";
 import { CurrentUser } from "../../common/decorators/current-user.decorator.js";
 import { Roles } from "../../common/decorators/roles.decorator.js";
 import { pageQuerySchema } from "../../common/http/pagination.js";
@@ -37,5 +37,14 @@ export class MembersController {
     @Param("id") id: string,
   ): Promise<MemberResponse> {
     return this.members.changeRole(user, id, body.role);
+  }
+
+  // Admin only, 204 with no body. The id is checked in the service like for
+  // PATCH. The workspace and the current user come from the session.
+  @Roles("admin")
+  @Delete(":id")
+  @HttpCode(204)
+  async remove(@CurrentUser() user: AuthenticatedUser, @Param("id") id: string): Promise<void> {
+    await this.members.remove(user.workspaceId, user.userId, id);
   }
 }

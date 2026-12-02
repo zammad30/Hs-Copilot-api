@@ -313,3 +313,39 @@ describe("AuthService.prepareCredentials and createAccount", () => {
     await expect(service.createAccount(account(fake), TX)).rejects.toThrow(TypeError);
   });
 });
+
+describe("AuthService.deleteUserAndSessions", () => {
+  it("deletes the user of this workspace in the given transaction", async () => {
+    const deleteUser = vi.fn().mockResolvedValue(1);
+    const service = new AuthService(
+      { deleteUser } as unknown as SessionRepository,
+      {} as unknown as PasswordHasher,
+      {} as unknown as SessionService,
+      new FixedClock(),
+    );
+    const tx = openTransaction({} as Database);
+
+    await service.deleteUserAndSessions(CANDIDATE.workspaceId, CANDIDATE.userId, tx);
+
+    expect(deleteUser).toHaveBeenCalledTimes(1);
+    expect(deleteUser).toHaveBeenCalledWith(CANDIDATE.workspaceId, CANDIDATE.userId, tx);
+  });
+
+  it("lets a repository failure through unchanged", async () => {
+    const boom = new Error("boom");
+    const service = new AuthService(
+      { deleteUser: vi.fn().mockRejectedValue(boom) } as unknown as SessionRepository,
+      {} as unknown as PasswordHasher,
+      {} as unknown as SessionService,
+      new FixedClock(),
+    );
+
+    await expect(
+      service.deleteUserAndSessions(
+        CANDIDATE.workspaceId,
+        CANDIDATE.userId,
+        openTransaction({} as Database),
+      ),
+    ).rejects.toBe(boom);
+  });
+});

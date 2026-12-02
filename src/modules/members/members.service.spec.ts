@@ -5,6 +5,7 @@ import type { AuthenticatedUser } from "../../common/http/request-user.js";
 import type { Clock } from "../../common/time/clock.js";
 import type { TransactionRunner } from "../../database/transaction-runner.js";
 import { AppError } from "../../common/errors/app-error.js";
+import type { AuthService } from "../auth/auth.service.js";
 import { MembersService } from "./members.service.js";
 import type { MemberRepository, MemberRow } from "./members.repository.js";
 
@@ -29,8 +30,17 @@ function fakeRunner() {
 
 const CLOCK = { now: () => NOW } as unknown as Clock;
 
-function serviceOf(repository: object, runner: TransactionRunner = fakeRunner().runner) {
-  return new MembersService(repository as unknown as MemberRepository, runner, CLOCK);
+function serviceOf(
+  repository: object,
+  runner: TransactionRunner = fakeRunner().runner,
+  auth: object = {},
+) {
+  return new MembersService(
+    repository as unknown as MemberRepository,
+    runner,
+    CLOCK,
+    auth as unknown as AuthService,
+  );
 }
 
 describe("MembersService", () => {
@@ -314,6 +324,180 @@ describe("MembersService", () => {
       const { service } = setup({ updateRole: vi.fn().mockRejectedValue(failure) });
 
       await expect(service.changeRole(ACTOR, TARGET_ID, "analyst")).rejects.toBe(failure);
+    });
+  });
+
+  describe("remove", () => {
+    const CURRENT_ID = "5a1c9d3e-2b4f-4c6a-8e7d-9f0a1b2c3d4e";
+    const TARGET_ID = "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a";
+    const ACTIVE: MemberRow = {
+      id: TARGET_ID,
+      name: "Ravi Rao",
+      email: "ravi@example.test",
+      role: "reviewer",
+      status: "active",
+      lastActiveAt: NOW,
+    };
+    const INVITED: MemberRow = {
+      ...ACTIVE,
+      name: "ravi@example.test",
+      status: "invited",
+      lastActiveAt: null,
+    };
+
+    function setup(overrides: Record<string, unknown> = {}, member: MemberRow = ACTIVE) {
+      const calls: string[] = [];
+      const findById = vi.fn().mockResolvedValue(member);
+      const deleteById = vi.fn().mockImplementation(() => {
+        calls.push("member");
+        return Promise.resolve(1);
+      });
+      const deleteUserAndSessions = vi.fn().mockImplementation(() => {
+        calls.push("user");
+        return Promise.resolve();
+      });
+      const harness = fakeRunner();
+      const service = serviceOf({ findById, deleteById, ...overrides }, harness.runner, {
+        deleteUserAndSessions,
+      });
+      return { service, findById, deleteById, deleteUserAndSessions, calls, ...harness };
+    }
+
+    function hs001(): Error {
+      return Object.assign(new Error("last_admin"), { code: "HS001" });
+    }
+
+    it.each(["not-a-uuid", "", TARGET_ID.toUpperCase()])(
+      "answers 404 for the id %j without a transaction or a query",
+      async (memberId) => {
+        const { service, findById, run } = setup();
+
+        await expect(service.remove(WORKSPACE_ID, CURRENT_ID, memberId)).rejects.toMatchObject({
+          status: 404,
+          code: "not_found",
+        });
+
+        expect(run).not.toHaveBeenCalled();
+        expect(findById).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses your own id before any transaction or query", async () => {
+      const { service, findById, deleteById, deleteUserAndSessions, run } = setup();
+
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, CURRENT_ID)).rejects.toMatchObject({
+        status: 409,
+        code: "cannot_modify_self",
+      });
+
+      expect(run).not.toHaveBeenCalled();
+      expect(findById).not.toHaveBeenCalled();
+      expect(deleteUserAndSessions).not.toHaveBeenCalled();
+      expect(deleteById).not.toHaveBeenCalled();
+    });
+
+    it("deletes the user and sessions first, then the member, in one transaction", async () => {
+      const { service, findById, deleteById, deleteUserAndSessions, calls, run, tx } = setup();
+
+      await service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID);
+
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(findById).toHaveBeenCalledWith(WORKSPACE_ID, TARGET_ID, { lock: true }, tx);
+      expect(deleteUserAndSessions).toHaveBeenCalledWith(WORKSPACE_ID, TARGET_ID, tx);
+      expect(deleteById).toHaveBeenCalledWith(WORKSPACE_ID, TARGET_ID, tx);
+      expect(calls).toEqual(["user", "member"]);
+    });
+
+    it("deletes only the member row of an invited member", async () => {
+      const { service, deleteById, deleteUserAndSessions, calls } = setup({}, INVITED);
+
+      await service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID);
+
+      expect(deleteUserAndSessions).not.toHaveBeenCalled();
+      expect(deleteById).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["member"]);
+    });
+
+    it("answers 404 for a member that is not in this workspace and deletes nothing", async () => {
+      const { service, deleteById, deleteUserAndSessions } = setup({
+        findById: vi.fn().mockResolvedValue(undefined),
+      });
+
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toMatchObject({
+        status: 404,
+        code: "not_found",
+      });
+      expect(deleteUserAndSessions).not.toHaveBeenCalled();
+      expect(deleteById).not.toHaveBeenCalled();
+    });
+
+    it("answers 404 when the member delete removes no row", async () => {
+      const { service } = setup({ deleteById: vi.fn().mockResolvedValue(0) });
+
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toMatchObject({
+        status: 404,
+        code: "not_found",
+      });
+    });
+
+    it("maps SQLSTATE HS001 from the member delete to 409 last_admin", async () => {
+      const { service } = setup({ deleteById: vi.fn().mockRejectedValue(hs001()) });
+
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toMatchObject({
+        status: 409,
+        code: "last_admin",
+      });
+    });
+
+    it("maps HS001 found in the cause chain (Drizzle wraps the driver error)", async () => {
+      const wrapped = new Error("Failed query", { cause: hs001() });
+      const { service } = setup({ deleteById: vi.fn().mockRejectedValue(wrapped) });
+
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toMatchObject({
+        code: "last_admin",
+      });
+    });
+
+    it("maps the error after run() has ended, so the rollback is finished first", async () => {
+      const events: string[] = [];
+      const run = vi.fn(async (work: (transaction: unknown) => Promise<unknown>) => {
+        await work({});
+        events.push("rolled-back");
+        throw hs001();
+      });
+      const service = serviceOf(
+        {
+          findById: vi.fn().mockResolvedValue(ACTIVE),
+          deleteById: vi.fn().mockResolvedValue(1),
+        },
+        { run } as unknown as TransactionRunner,
+        { deleteUserAndSessions: vi.fn().mockResolvedValue(undefined) },
+      );
+
+      const failure: unknown = await service
+        .remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)
+        .catch((error: unknown) => error);
+
+      expect(events).toEqual(["rolled-back"]);
+      expect(failure).toBeInstanceOf(AppError);
+      expect(failure).toMatchObject({ code: "last_admin" });
+    });
+
+    it("rethrows any other error unchanged, also from the user delete", async () => {
+      const failure = Object.assign(new Error("deadlock"), { code: "40P01" });
+      const fromMember = setup({ deleteById: vi.fn().mockRejectedValue(failure) });
+      await expect(fromMember.service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toBe(
+        failure,
+      );
+
+      const userFailure = new Error("user delete failed");
+      const findById = vi.fn().mockResolvedValue(ACTIVE);
+      const deleteById = vi.fn().mockResolvedValue(1);
+      const service = serviceOf({ findById, deleteById }, fakeRunner().runner, {
+        deleteUserAndSessions: vi.fn().mockRejectedValue(userFailure),
+      });
+      await expect(service.remove(WORKSPACE_ID, CURRENT_ID, TARGET_ID)).rejects.toBe(userFailure);
+      expect(deleteById).not.toHaveBeenCalled();
     });
   });
 

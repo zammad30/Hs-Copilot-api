@@ -10,6 +10,7 @@ import type { WorkspaceId } from "../../common/ids/workspace-id.js";
 import { Clock } from "../../common/time/clock.js";
 import { TransactionRunner } from "../../database/transaction-runner.js";
 import type { Transaction } from "../../database/transaction.js";
+import { AuthService } from "../auth/auth.service.js";
 import { MemberRepository } from "./members.repository.js";
 import {
   memberListResponseSchema,
@@ -23,12 +24,23 @@ export interface FirstAdmin {
   readonly email: string;
 }
 
+// Checked in the service and not in a pipe: Nest resolves a @Param pipe before
+// the @Body schema, which would put the 404 of a malformed id before the 422 of
+// a bad body (the contract wants 422 first). An id that cannot be one of ours is
+// the same 404 as an unknown id.
+function requireWellFormedId(memberId: string): void {
+  if (!isUuidV4(memberId)) {
+    throw new AppError(404, "not_found", "Resource not found");
+  }
+}
+
 @Injectable()
 export class MembersService {
   constructor(
     private readonly repository: MemberRepository,
     private readonly runner: TransactionRunner,
     private readonly clock: Clock,
+    private readonly auth: AuthService,
   ) {}
 
   // PATCH /members/:id. Self first, before any query: the id of the signed-in
@@ -43,13 +55,7 @@ export class MembersService {
     memberId: string,
     role: Role,
   ): Promise<MemberResponse> {
-    // Checked here and not in a pipe: Nest resolves the @Param pipe before the
-    // @Body schema, which would put the 404 of a malformed id before the 422 of a
-    // bad body (the contract wants 422 first). An id that cannot be one of ours is
-    // the same 404 as an unknown id.
-    if (!isUuidV4(memberId)) {
-      throw new AppError(404, "not_found", "Resource not found");
-    }
+    requireWellFormedId(memberId);
     if (memberId === actor.userId) {
       throw new AppError(409, "cannot_modify_self", "You cannot change your own role");
     }
@@ -71,6 +77,43 @@ export class MembersService {
         return { ...current, role };
       });
       return memberResponseSchema.parse(toMemberResponse(member));
+    } catch (error) {
+      if (readDatabaseErrorCode(error) === "HS001") {
+        throw new AppError(409, "last_admin", "The workspace needs at least one admin");
+      }
+      throw error;
+    }
+  }
+
+  // DELETE /members/:id. Same order of checks as changeRole. One transaction: an
+  // active member's user row goes first (its sessions go with it by cascade),
+  // then the member row, because users has a foreign key to members without
+  // cascade. An invited member has no user row, only the invite row is deleted.
+  // If the member delete fails (the last-admin trigger, HS001), the whole
+  // transaction rolls back and the user and the sessions stay. The catch is
+  // outside run(), so the rollback is finished before the error is mapped. No
+  // password hashing or other slow work runs inside the transaction.
+  async remove(workspaceId: WorkspaceId, currentUserId: string, memberId: string): Promise<void> {
+    requireWellFormedId(memberId);
+    if (memberId === currentUserId) {
+      throw new AppError(409, "cannot_modify_self", "You cannot remove yourself");
+    }
+    try {
+      await this.runner.run(async (tx) => {
+        const current = await this.repository.findById(workspaceId, memberId, { lock: true }, tx);
+        if (current === undefined) {
+          throw new AppError(404, "not_found", "Resource not found");
+        }
+        if (current.status === "active") {
+          await this.auth.deleteUserAndSessions(workspaceId, memberId, tx);
+        }
+        const deleted = await this.repository.deleteById(workspaceId, memberId, tx);
+        if (deleted === 0) {
+          // Removed by someone else between the lock and the delete: cannot
+          // happen while the row is locked, kept so the answer is still right.
+          throw new AppError(404, "not_found", "Resource not found");
+        }
+      });
     } catch (error) {
       if (readDatabaseErrorCode(error) === "HS001") {
         throw new AppError(409, "last_admin", "The workspace needs at least one admin");
