@@ -1,0 +1,91 @@
+import { Injectable, Logger } from "@nestjs/common";
+import { AppError } from "../../common/errors/app-error.js";
+import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
+import { SESSION_MAX_AGE_SECONDS } from "../../common/http/session-cookie.js";
+import type { AuthenticatedUser } from "../../common/http/request-user.js";
+import { Clock } from "../../common/time/clock.js";
+import { hashSessionToken } from "./session-token.js";
+import { SessionRepository } from "./session.repository.js";
+import type { SessionLookup } from "./session.repository.js";
+
+export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+export const SESSION_LIFETIME_MS = SESSION_MAX_AGE_SECONDS * 1000;
+
+@Injectable()
+export class SessionService {
+  private readonly logger = new Logger(SessionService.name);
+
+  constructor(
+    private readonly repository: SessionRepository,
+    private readonly clock: Clock,
+  ) {}
+
+  // Returns the user of a valid session, or undefined for an unknown, expired
+  // or removed one. The token is never logged or returned.
+  async authenticate(token: string): Promise<AuthenticatedUser | undefined> {
+    const now = this.clock.now();
+    const found = await this.repository.findByTokenHash(hashSessionToken(token), now);
+    if (found === undefined) {
+      return undefined;
+    }
+    await this.touch(found, now);
+    return Object.freeze({
+      userId: found.userId,
+      workspaceId: found.workspaceId,
+      email: found.email,
+      name: found.name,
+      role: found.role,
+      workspaceName: found.workspaceName,
+    });
+  }
+
+  // Deletes the session of this token, if there is one. Always the same result
+  // for a known and an unknown token. A database failure is logged by code only
+  // and becomes a plain 503, so the driver text and the stack never leave.
+  async signOut(token: string | undefined): Promise<void> {
+    if (token === undefined) {
+      return;
+    }
+    try {
+      await this.repository.deleteByTokenHash(hashSessionToken(token));
+    } catch (error) {
+      this.logger.warn(`Sign-out could not delete the session (code ${this.codeOf(error)})`);
+      throw new AppError(503, "service_unavailable", "Service unavailable");
+    }
+  }
+
+  // Both updates are conditional on the stored time, so concurrent requests
+  // write at most once. The checks on the looked-up times only save a round
+  // trip on most requests. A failed touch never fails the request.
+  private async touch(found: SessionLookup, now: Date): Promise<void> {
+    const staleBefore = new Date(now.getTime() - SESSION_TOUCH_INTERVAL_MS);
+    const jobs: Promise<number>[] = [];
+    if (found.lastUsedAt <= staleBefore) {
+      const newExpiresAt = new Date(now.getTime() + SESSION_LIFETIME_MS);
+      jobs.push(
+        this.repository.touchSession(
+          found.workspaceId,
+          found.sessionId,
+          now,
+          staleBefore,
+          newExpiresAt,
+        ),
+      );
+    }
+    if (found.lastActiveAt === null || found.lastActiveAt <= staleBefore) {
+      jobs.push(
+        this.repository.touchMemberActivity(found.workspaceId, found.userId, now, staleBefore),
+      );
+    }
+    const results = await Promise.allSettled(jobs);
+    for (const result of results) {
+      if (result.status === "rejected") {
+        this.logger.warn(`Session touch failed (code ${this.codeOf(result.reason)})`);
+      }
+    }
+  }
+
+  private codeOf(error: unknown): string {
+    return readDatabaseErrorCode(error) ?? "none";
+  }
+}
