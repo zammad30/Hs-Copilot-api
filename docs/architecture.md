@@ -56,7 +56,7 @@ src/
     health/               GET /health
     plans/                GET /plans (constants only)
     rate-limit/           database counters for the auth routes and the middleware that applies them (not in AppModule until task 3g)
-    auth/                 PasswordHasher (task 3c, no module file until 3f), sign-in, sign-out, reset, sessions, AuthGuard and RolesGuard (see section 12)
+    auth/                 PasswordHasher (task 3c, joins AuthModule in 3g), sign-in, sign-out, reset, sessions, AuthGuard (see section 12)
     onboarding/           POST /auth/sign-up, POST /auth/accept-invite
     me/                   GET/PATCH /me
     workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4)
@@ -79,11 +79,11 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 
 ## 4. Module rules
 
-1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files. The only exceptions: a repository may do read-only joins on tables owned by a lower module (for example the members list reads `users.name`), and it never writes another module's table. One more exception: the auth session lookup and sign-in may do a read-only join on `members` (role, status) and `workspaces` (name), because `users` and `sessions` have composite foreign keys into those tables.
+1. A module owns its data and its routes. Other modules ask it through its exported service, never through its tables or files. The only exceptions: a repository may do read-only joins on tables owned by a lower module (for example the members list reads `users.name`), and it never writes another module's table. One more exception: the auth session lookup and sign-in may do a read-only join on `members` (role, status) and `workspaces` (name), because `users` and `sessions` have composite foreign keys into those tables. Narrow write exception (task 3f): the auth `SessionRepository` has one method that sets `members.last_active_at` of the authenticated member (matched by workspace id and member id, active members only, at most every 5 minutes). It writes no other column of `members`, not even `updated_at`. `members` owns every other write. Two methods of the same repository are keyed by the session token hash and have no `workspaceId`, because the token is the credential and the workspace is the answer: the session lookup and the delete of sign-out. All other session methods take `workspaceId`.
 2. Allowed direction of dependencies (top may use bottom):
    `classifications, batches, export` -> `workspaces (plan, limits, usage)`, `review-rules`, `members` -> `auth` -> `common`, `config`, `database`.
    `onboarding` -> `members`, `review-rules`, `workspaces`, `auth`. Nothing depends on `onboarding`.
-   `members` -> `plans`. `rate-limit` stands alone (it is a middleware, `auth` does not call it).
+   `me` -> `auth`. `members` -> `plans`. `rate-limit` stands alone (it is a middleware, `auth` does not call it).
    Everything depends down on `common` and `database`.
    `agent-runs` is used by `classifications` and `batches`. `tariff` is used by `classifications`.
    Open until task 3k: `workspaces`, `review-rules` and `members` are listed at one level, but the invite seat check needs the workspace plan. The order among them is settled in the 3k brief. The `onboarding` routes get the rate limit from the middleware, which is bound to their paths in `RateLimitModule`.
@@ -92,7 +92,7 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 5. Every module has a test file for its service rules and an e2e file for its routes.
 6. `AppConfigModule` and `DatabaseModule` are the only global modules. They sit at the bottom of the dependency order, so their providers (`APP_CONFIG`, the database handle) are injected without an import. No other module is global.
 7. Table ownership: `users` and `sessions` belong to `auth`, `members` to `members`, `workspaces` and `usage_counters` to `workspaces`, `review_rules` to `review-rules`, `rate_limits` to `rate-limit`. Table definitions live in `src/database/schema` so a foreign key does not need a deep import between modules.
-8. Guards: `AuthGuard` (deny by default, `@Public` opens a route) and `RolesGuard` are registered with `APP_GUARD` inside `AuthModule`, which is not global. They live in `auth`, not in `common`, because they need the session repository. The rate limit is not a guard: it is a middleware, so it runs before every guard (section 12).
+8. Guards: one `AuthGuard` (deny by default, `@Public` opens a route, `@Roles` limits a route) is registered with `APP_GUARD` inside `AuthModule`, which is not global. It checks the session first, then the role with a pure function, so the order does not depend on provider order and there is no `RolesGuard` class. It lives in `auth`, not in `common`, because it needs the session repository. The signed-in user is kept on the request in a `WeakMap` (`src/common/http/request-user.ts`), never as a request property a client could fill. The rate limit is not a guard: it is a middleware, so it runs before every guard (section 12).
 9. `members` calls `AuthService.deleteUserAndSessions` (downward) to remove a user. `onboarding` is the only module that creates a workspace together with its first member and user.
 
 ## 5. Contract flow
