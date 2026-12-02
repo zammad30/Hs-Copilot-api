@@ -43,10 +43,10 @@ src/
   config/                 env schema, loadEnv, frozen AppConfig with a database slice, a passwordHash slice (logN) and trustProxyHops, AppConfigModule.forRoot(config) (global), CORS origin parsing, env helper for tooling
   common/
     errors/               AppError (may carry response headers, for Retry-After) and typed errors with a stable code
-    ids/                  IdGenerator provider (crypto.randomUUID)
+    ids/                  IdGenerator provider (crypto.randomUUID), `isUuidV4` (`uuid.ts`, lowercase UUID v4 only, one regex shared with `parseWorkspaceId`, since task 3j-2)
     time/                 Clock provider (tests control time)
     filters/              global exception filter (contract error shape)
-    pipes/                schema validation pipe, strictObject helper, issue mapping
+    pipes/                schema validation pipe, strictObject helper, issue mapping. No id pipe: a malformed id in a path is a 404 checked in the service with `isUuidV4`, because Nest resolves a `@Param` pipe before the `@Body` schema and the contract wants 422 before 404 (task 3j-2)
     interceptors/         logging
     decorators/           @Public, @Roles, @CurrentUser
     http/                 middleware (request id, no-store, Origin check, JSON content type), session cookie reader and writer, pagination (`pagination.ts`: `pageQuerySchema`, `toOffset`, `listResponseSchema`, `buildListResponse`, since task 3j-1)
@@ -60,7 +60,7 @@ src/
     onboarding/           POST /auth/sign-up (task 3i-2, in AppModule), POST /auth/accept-invite (task 3l). OnboardingService, schemas, deriveWorkspaceName
     me/                   GET/PATCH /me
     workspaces/           GET/PATCH /workspace, plan, limits, usage (Phase 4). Since task 3i-1: WorkspaceRepository.insert and WorkspacesService.createFree, exported service only
-    members/              members, invites, roles. Since task 3i-1: MemberRepository.insertActive and MembersService.createFirstAdmin, exported service only. Since task 3j-1: GET /members (any signed-in role, `MemberRepository.listPage` and `count`, `MembersService.list`, `MembersController`, `members.schemas.ts` with `toMemberResponse`). PATCH and DELETE come in 3j-2 and 3j-3
+    members/              members, invites, roles. Since task 3i-1: MemberRepository.insertActive and MembersService.createFirstAdmin, exported service only. Since task 3j-1: GET /members (any signed-in role, `MemberRepository.listPage` and `count`, `MembersService.list`, `MembersController`, `members.schemas.ts` with `toMemberResponse`). Since task 3j-2: PATCH /members/:id (admin only, `MemberRepository.findById` with an optional row lock and `updateRole`, `MembersService.changeRole` runs in one `TransactionRunner.run` and maps SQLSTATE `HS001` to 409 `last_admin` outside it, `MembersModule` imports `ClockModule`). DELETE comes in 3j-3
     review-rules/         GET/PUT /review-rules. Since task 3i-1: ReviewRulesRepository.insert, ReviewRulesService.createDefaults and DEFAULT_REVIEW_RULES, exported service only
     classifications/      CRUD, decisions, audit trail, path, expiry
     agent-runs/           run state, polling, answers
