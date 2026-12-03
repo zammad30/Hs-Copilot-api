@@ -8,7 +8,7 @@ import { sessions } from "../../src/database/schema/sessions.table.js";
 import { users } from "../../src/database/schema/users.table.js";
 import { workspaces } from "../../src/database/schema/workspaces.table.js";
 import { PasswordHasher } from "../../src/modules/auth/password-hasher.service.js";
-import { hashSessionToken } from "../../src/modules/auth/session-token.js";
+import { hashToken } from "../../src/common/tokens/opaque-token.js";
 import { TEST_DATABASE_URL } from "./create-test-app.js";
 import type { TestDatabase } from "./test-database.js";
 
@@ -138,7 +138,7 @@ export async function createSignedInUser(
       id: sessionId,
       workspaceId: user.workspaceId,
       userId: user.userId,
-      tokenHash: hashSessionToken(token),
+      tokenHash: hashToken(token),
       createdAt: now,
       lastUsedAt: options.lastUsedAt ?? now,
       expiresAt: options.expiresAt ?? new Date(now.getTime() + 7 * DAY_MS),
@@ -165,7 +165,7 @@ export async function createInvitedMember(
 ): Promise<{ readonly id: string; readonly tokenHash: string }> {
   const now = options.now ?? new Date();
   const id = options.id ?? randomUUID();
-  const tokenHash = hashSessionToken(randomBytes(32).toString("base64url"));
+  const tokenHash = hashToken(randomBytes(32).toString("base64url"));
   await drizzle({ client: database.pool })
     .insert(members)
     .values({

@@ -3,7 +3,7 @@ import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { TransactionRunner } from "../src/database/transaction-runner.js";
 import { PasswordHasher } from "../src/modules/auth/password-hasher.service.js";
-import { hashSessionToken } from "../src/modules/auth/session-token.js";
+import { hashToken } from "../src/common/tokens/opaque-token.js";
 import { SessionRepository } from "../src/modules/auth/session.repository.js";
 import { SessionService } from "../src/modules/auth/session.service.js";
 import { ReviewRulesService } from "../src/modules/review-rules/review-rules.service.js";
@@ -176,7 +176,7 @@ describe("POST /auth/sign-up (e2e)", () => {
       expect(sessionRows[0]).toMatchObject({
         user_id: userId,
         workspace_id: workspaceId,
-        token_hash: hashSessionToken(tokenFrom(response)),
+        token_hash: hashToken(tokenFrom(response)),
         created_at: clock.now(),
         last_used_at: clock.now(),
         expires_at: new Date(clock.now().getTime() + WEEK_MS),
@@ -459,7 +459,7 @@ describe("POST /auth/sign-up (e2e)", () => {
       const response = await signUp(VALID, old.cookie).expect(201);
 
       const remaining = await rows("SELECT token_hash FROM sessions");
-      expect(remaining).toEqual([{ token_hash: hashSessionToken(tokenFrom(response)) }]);
+      expect(remaining).toEqual([{ token_hash: hashToken(tokenFrom(response)) }]);
       const stale = await testRequest(app).get(ME).set("Cookie", old.cookie);
       expect(stale.status).toBe(401);
     });

@@ -2,7 +2,7 @@ import { Logger } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
 import { PasswordHasher } from "../src/modules/auth/password-hasher.service.js";
-import { hashSessionToken } from "../src/modules/auth/session-token.js";
+import { hashToken } from "../src/common/tokens/opaque-token.js";
 import { SessionRepository } from "../src/modules/auth/session.repository.js";
 import { createTestApp } from "./support/create-test-app.js";
 import type { TestAppOptions } from "./support/create-test-app.js";
@@ -155,7 +155,7 @@ describe("POST /auth/sign-in (e2e)", () => {
       const token = tokenFrom(response);
       const rows = await sessionRows();
       expect(rows).toHaveLength(1);
-      expect(rows[0]?.token_hash).toBe(hashSessionToken(token));
+      expect(rows[0]?.token_hash).toBe(hashToken(token));
       expect(JSON.stringify(rows)).not.toContain(token);
       expect(rows[0]?.user_id).toBe(user.userId);
       expect(rows[0]?.workspace_id).toBe(user.workspaceId);
@@ -544,7 +544,7 @@ describe("POST /auth/sign-in (e2e)", () => {
       const token = tokenFrom(response);
       expect(token).not.toBe(old.token);
       const rows = await sessionRows();
-      expect(rows.map((row) => row.token_hash)).toEqual([hashSessionToken(token)]);
+      expect(rows.map((row) => row.token_hash)).toEqual([hashToken(token)]);
       expect((await testRequest(app).get(ME).set("Cookie", old.cookie)).status).toBe(401);
     });
 
@@ -577,7 +577,7 @@ describe("POST /auth/sign-in (e2e)", () => {
         await signIn({ email: "m@example.test", password: PASSWORD }, cookie).expect(200);
       }
       const rows = await sessionRows();
-      expect(rows.map((row) => row.token_hash)).toContain(hashSessionToken(keep.token));
+      expect(rows.map((row) => row.token_hash)).toContain(hashToken(keep.token));
       expect(rows).toHaveLength(4);
     });
 
@@ -636,8 +636,8 @@ describe("POST /auth/sign-in (e2e)", () => {
       const secrets = [
         user.token,
         newToken,
-        hashSessionToken(user.token),
-        hashSessionToken(newToken),
+        hashToken(user.token),
+        hashToken(newToken),
         oldHash,
         newHash,
         PASSWORD,

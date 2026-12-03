@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import request from "supertest";
-import { hashSessionToken } from "../src/modules/auth/session-token.js";
+import { hashToken } from "../src/common/tokens/opaque-token.js";
 import { createTestApp } from "./support/create-test-app.js";
 import { FakeClock } from "./support/fake-clock.js";
 import {
@@ -820,7 +820,7 @@ describe("GET /members (e2e)", () => {
             randomUUID(),
             user.workspaceId,
             user.userId,
-            hashSessionToken(token),
+            hashToken(token),
             now,
             new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
           ],

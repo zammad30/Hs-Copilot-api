@@ -3,7 +3,7 @@ import type { IdGenerator } from "../../common/ids/id-generator.js";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import { Clock } from "../../common/time/clock.js";
 import { Transaction } from "../../database/transaction.js";
-import { hashSessionToken } from "./session-token.js";
+import { hashToken } from "../../common/tokens/opaque-token.js";
 import { SessionService } from "./session.service.js";
 import type { SessionLookup, SessionRepository } from "./session.repository.js";
 
@@ -66,7 +66,7 @@ describe("SessionService.createSession", () => {
       userId,
       {
         id: NEW_SESSION_ID,
-        tokenHash: hashSessionToken(created.token),
+        tokenHash: hashToken(created.token),
         createdAt: NOW,
         expiresAt: new Date(NOW.getTime() + 7 * 24 * 60 * 60 * 1000),
       },
@@ -174,7 +174,7 @@ describe("SessionService.revokeIfPresent", () => {
   it("deletes by the hash of the token", async () => {
     const { service, repository } = setup(undefined);
     await service.revokeIfPresent(TOKEN);
-    expect(repository.deleteByTokenHash).toHaveBeenCalledWith(hashSessionToken(TOKEN));
+    expect(repository.deleteByTokenHash).toHaveBeenCalledWith(hashToken(TOKEN));
   });
 
   it("never throws, and logs only the code", async () => {
@@ -202,7 +202,7 @@ describe("SessionService.authenticate", () => {
   it("looks the session up by the hash of the token with the clock time", async () => {
     const { service, repository } = setup(lookup());
     await service.authenticate(TOKEN);
-    expect(repository.findByTokenHash).toHaveBeenCalledWith(hashSessionToken(TOKEN), NOW);
+    expect(repository.findByTokenHash).toHaveBeenCalledWith(hashToken(TOKEN), NOW);
   });
 
   it("returns undefined and touches nothing when there is no session", async () => {
@@ -276,7 +276,7 @@ describe("SessionService.authenticate", () => {
     expect(logged).toContain("ECONNRESET");
     expect(logged).not.toContain(secretText);
     expect(logged).not.toContain(TOKEN);
-    expect(logged).not.toContain(hashSessionToken(TOKEN));
+    expect(logged).not.toContain(hashToken(TOKEN));
   });
 
   it("logs the code of an error that wraps the driver error", async () => {
@@ -327,7 +327,7 @@ describe("SessionService.signOut", () => {
   it("deletes by the hash of the token", async () => {
     const { service, repository } = setup(undefined);
     await service.signOut(TOKEN);
-    expect(repository.deleteByTokenHash).toHaveBeenCalledWith(hashSessionToken(TOKEN));
+    expect(repository.deleteByTokenHash).toHaveBeenCalledWith(hashToken(TOKEN));
   });
 
   it("does nothing without a token", async () => {
