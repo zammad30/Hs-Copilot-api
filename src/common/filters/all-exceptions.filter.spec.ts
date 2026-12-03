@@ -51,6 +51,25 @@ describe("AllExceptionsFilter", () => {
     expect(String(logSpy.mock.calls[0]?.[0])).toContain("req-id-12345");
   });
 
+  it("logs a database error by class and code only, never its message or stack", () => {
+    const logSpy = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const pgError = Object.assign(new Error('key "alice@example.test" is bad'), {
+      code: "23505",
+      severity: "ERROR",
+      constraint: "users_email_key",
+    });
+    const error = new Error("Failed query: insert ... params: alice@example.test,$scrypt$x", {
+      cause: pgError,
+    });
+    new AllExceptionsFilter().catch(error, createHost().host);
+    expect(logSpy).toHaveBeenCalledOnce();
+    const logged = logSpy.mock.calls[0]?.map(String).join(" | ") ?? "";
+    expect(logged).toContain("code=23505");
+    expect(logged).toContain("constraint=users_email_key");
+    expect(logged).not.toContain("alice@example.test");
+    expect(logged).not.toContain("Failed query");
+  });
+
   it("writes nothing when the headers are already sent", () => {
     const { host, status, setHeader } = createHost(true);
     new AllExceptionsFilter().catch(new RateLimitedError(30), host);
