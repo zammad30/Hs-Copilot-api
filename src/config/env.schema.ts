@@ -27,7 +27,7 @@ function isHttpOrigin(value: string): boolean {
   return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
 }
 
-function boundedIntSchema(message: string, min: number, max: number, fallback: string) {
+export function boundedIntSchema(message: string, min: number, max: number, fallback: string) {
   return z.preprocess(
     emptyToUndefined,
     z
