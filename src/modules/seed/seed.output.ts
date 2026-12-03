@@ -53,6 +53,10 @@ export function formatConfigProblems(problems: readonly ConfigProblem[]): string
   return ["db:seed refused: invalid environment configuration:", ...lines, ""].join("\n");
 }
 
+export function formatCloseFailure(): string {
+  return "The database connection could not be closed cleanly. Check the data before you run db:seed again.\n";
+}
+
 // The code is printed only when it looks like a database or system code (letters
 // and digits, at most 16), so nothing else can get in through it.
 export function formatFailure(code: string | undefined): string {

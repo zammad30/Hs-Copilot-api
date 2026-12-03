@@ -27,11 +27,47 @@ describe("database-imports rule", () => {
       "src/main.ts",
       "src/app.factory.ts",
       "src/app.module.ts",
+      "src/modules/seed/seed.context.ts",
       "test/support/test-database.ts",
       "drizzle.config.ts",
       "scripts/anything.mjs",
     ])("%s", (file) => {
       expect(findDatabaseImportViolations(file, text)).toEqual([]);
+    });
+  });
+
+  describe("the seed files", () => {
+    const text = [
+      'import { Pool } from "pg";',
+      'import { DatabaseModule } from "../../database/database.module.js";',
+    ].join("\n");
+
+    it.each([
+      "src/modules/seed/seed.module.ts",
+      "src/modules/seed/seed.service.ts",
+      "src/modules/seed/seed.main.ts",
+      "src/modules/seed/seed.command.ts",
+      "src/modules/seed/seed.plan.ts",
+      "src/modules/seed/seed.context.ts.bak.ts",
+    ])("still blocks %s from importing the database", (file) => {
+      expect(findDatabaseImportViolations(file, text)).toHaveLength(2);
+    });
+
+    it.each([
+      ["src/modules/seed/other/seed.context.ts", "../../../database/database.module.js"],
+      ["src/seed.context.ts", "./database/database.module.js"],
+    ])("does not exempt another file named seed.context.ts: %s", (file, specifier) => {
+      expect(findDatabaseImportViolations(file, `import { x } from "${specifier}";`)).toHaveLength(
+        1,
+      );
+    });
+
+    it("exempts only the exact path of the seed context, in any path separator", () => {
+      expect(findDatabaseImportViolations("src\\modules\\seed\\seed.context.ts", text)).toEqual([]);
+    });
+
+    it("lets the seed repository import the database like every repository", () => {
+      expect(findDatabaseImportViolations("src/modules/seed/seed.repository.ts", text)).toEqual([]);
     });
   });
 

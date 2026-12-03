@@ -1,0 +1,105 @@
+import { Inject, Injectable } from "@nestjs/common";
+import { eq, inArray } from "drizzle-orm";
+import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import { DATABASE } from "../../database/database.tokens.js";
+import type { Database } from "../../database/database.tokens.js";
+import { members } from "../../database/schema/members.table.js";
+import { users } from "../../database/schema/users.table.js";
+import { workspaces } from "../../database/schema/workspaces.table.js";
+import { executorOf } from "../../database/transaction.js";
+import type { Transaction } from "../../database/transaction.js";
+import type { SeedMemberRow, SeedUserRow, SeedWorkspaceRow } from "./seed.plan.js";
+import type { FoundDemoData } from "./seed.state.js";
+
+function toStatus(value: string): "active" | "invited" {
+  if (value === "active" || value === "invited") {
+    return value;
+  }
+  throw new Error("Unknown member status in the database");
+}
+
+// A tooling repository for the seed script, and a documented exception to "a
+// module writes only its own tables" (docs/architecture.md section 4, rule 1):
+// it inserts workspaces, members and users, because the demo data needs all
+// three in one transaction and no production module offers a seed-only insert.
+// Every write takes the workspace id. The one read has no workspaceId on purpose:
+// it asks whether the demo emails exist in ANY workspace (users.email is unique
+// across all of them), and it returns only emails, statuses, workspace ids and
+// the workspace name, never a password hash or a token hash. The default review
+// rules are written by ReviewRulesService, not here. Used by the seed only.
+@Injectable()
+export class SeedRepository {
+  constructor(@Inject(DATABASE) private readonly db: Database) {}
+
+  async findDemoData(emails: readonly string[], tx?: Transaction): Promise<FoundDemoData> {
+    const executor = executorOf(this.db, tx);
+    const memberRows = await executor
+      .select({
+        email: members.email,
+        status: members.status,
+        workspaceId: members.workspaceId,
+        workspaceName: workspaces.name,
+      })
+      .from(members)
+      .innerJoin(workspaces, eq(workspaces.id, members.workspaceId))
+      .where(inArray(members.email, [...emails]));
+    const userRows = await executor
+      .select({ email: users.email, workspaceId: users.workspaceId })
+      .from(users)
+      .where(inArray(users.email, [...emails]));
+    return {
+      members: memberRows.map((row) => ({
+        email: row.email,
+        status: toStatus(row.status),
+        workspaceId: row.workspaceId,
+        workspaceName: row.workspaceName,
+      })),
+      users: userRows,
+    };
+  }
+
+  // updated_at starts equal to created_at, so the time comes from the Clock.
+  async insertWorkspace(workspace: SeedWorkspaceRow, tx?: Transaction): Promise<void> {
+    await executorOf(this.db, tx).insert(workspaces).values({
+      id: workspace.id,
+      name: workspace.name,
+      defaultJurisdiction: workspace.defaultJurisdiction,
+      plan: workspace.plan,
+      createdAt: workspace.createdAt,
+      updatedAt: workspace.createdAt,
+    });
+  }
+
+  async insertMember(
+    workspaceId: WorkspaceId,
+    member: SeedMemberRow,
+    tx?: Transaction,
+  ): Promise<void> {
+    await executorOf(this.db, tx).insert(members).values({
+      id: member.id,
+      workspaceId,
+      email: member.email,
+      role: member.role,
+      status: member.status,
+      inviteTokenHash: member.inviteTokenHash,
+      inviteExpiresAt: member.inviteExpiresAt,
+      lastActiveAt: member.lastActiveAt,
+      createdAt: member.createdAt,
+      updatedAt: member.createdAt,
+    });
+  }
+
+  // The member row must exist first (composite foreign key on workspace, id and
+  // email). The hash is opaque here and never logged.
+  async insertUser(workspaceId: WorkspaceId, user: SeedUserRow, tx?: Transaction): Promise<void> {
+    await executorOf(this.db, tx).insert(users).values({
+      id: user.id,
+      workspaceId,
+      email: user.email,
+      name: user.name,
+      passwordHash: user.passwordHash,
+      createdAt: user.createdAt,
+      updatedAt: user.createdAt,
+    });
+  }
+}

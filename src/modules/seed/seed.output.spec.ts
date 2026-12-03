@@ -2,6 +2,7 @@ import { SEED_REFUSAL_MESSAGES } from "../../config/seed-guard.js";
 import type { SeedRefusalReason } from "../../config/seed-guard.js";
 import {
   formatAlreadySeeded,
+  formatCloseFailure,
   formatConfigProblems,
   formatFailure,
   formatPartial,
@@ -25,6 +26,7 @@ function everyOutput(): string[] {
     formatFailure("42P01"),
     formatFailure("23505"),
     formatFailure(undefined),
+    formatCloseFailure(),
   ];
 }
 
