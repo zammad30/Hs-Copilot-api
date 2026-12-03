@@ -6,6 +6,9 @@ import type { Clock } from "../../common/time/clock.js";
 import type { TransactionRunner } from "../../database/transaction-runner.js";
 import { AppError } from "../../common/errors/app-error.js";
 import type { AuthService } from "../auth/auth.service.js";
+import type { IdGenerator } from "../../common/ids/id-generator.js";
+import type { TokenGenerator } from "../../common/tokens/token-generator.js";
+import { PlanCatalog } from "../plans/plan-catalog.js";
 import { MembersService } from "./members.service.js";
 import type { MemberRepository, MemberRow } from "./members.repository.js";
 
@@ -40,6 +43,9 @@ function serviceOf(
     runner,
     CLOCK,
     auth as unknown as AuthService,
+    {} as unknown as IdGenerator,
+    {} as unknown as TokenGenerator,
+    new PlanCatalog(),
   );
 }
 

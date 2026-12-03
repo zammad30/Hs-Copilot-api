@@ -1,23 +1,37 @@
 import { Injectable } from "@nestjs/common";
 import type { Role } from "../../common/decorators/roles.decorator.js";
-import { AppError } from "../../common/errors/app-error.js";
+import { AppError, PlanLimitReachedError } from "../../common/errors/app-error.js";
 import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import { buildListResponse, toOffset } from "../../common/http/pagination.js";
 import type { PageQuery } from "../../common/http/pagination.js";
 import type { AuthenticatedUser } from "../../common/http/request-user.js";
+import { IdGenerator } from "../../common/ids/id-generator.js";
 import { isUuidV4 } from "../../common/ids/uuid.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import { PLAN_IDS } from "../../common/plans/plan-id.js";
+import type { PlanId } from "../../common/plans/plan-id.js";
+import { hashToken } from "../../common/tokens/opaque-token.js";
+import { TokenGenerator } from "../../common/tokens/token-generator.js";
 import { Clock } from "../../common/time/clock.js";
 import { TransactionRunner } from "../../database/transaction-runner.js";
 import type { Transaction } from "../../database/transaction.js";
 import { AuthService } from "../auth/auth.service.js";
+import { PlanCatalog } from "../plans/plan-catalog.js";
 import { MemberRepository } from "./members.repository.js";
+import type { MemberRow } from "./members.repository.js";
 import {
+  inviteResponseSchema,
   memberListResponseSchema,
   memberResponseSchema,
+  toInviteResponse,
   toMemberResponse,
 } from "./members.schemas.js";
-import type { MemberListResponse, MemberResponse } from "./members.schemas.js";
+import type {
+  InviteMemberInput,
+  InviteResponse,
+  MemberListResponse,
+  MemberResponse,
+} from "./members.schemas.js";
 
 export interface FirstAdmin {
   readonly memberId: string;
@@ -34,6 +48,26 @@ function requireWellFormedId(memberId: string): void {
   }
 }
 
+// An invite token works for 7 days (contract, Members). A resend starts the 7
+// days again.
+export const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface InviteResult {
+  readonly member: InviteResponse;
+  // true: a new invite (201). false: the email already belonged to a member (200).
+  readonly isCreated: boolean;
+}
+
+function toPlanId(value: string | undefined): PlanId {
+  const planId = PLAN_IDS.find((candidate) => candidate === value);
+  if (planId === undefined) {
+    // The workspace row of a signed-in session exists and its plan has a CHECK,
+    // so this is a bug, not a client problem (a plain error is a 500).
+    throw new Error("Unknown workspace or plan in the database");
+  }
+  return planId;
+}
+
 @Injectable()
 export class MembersService {
   constructor(
@@ -41,7 +75,96 @@ export class MembersService {
     private readonly runner: TransactionRunner,
     private readonly clock: Clock,
     private readonly auth: AuthService,
+    private readonly ids: IdGenerator,
+    private readonly tokens: TokenGenerator,
+    private readonly plans: PlanCatalog,
   ) {}
+
+  // POST /members/invite. The token, its hash, the id and the times are made
+  // before the transaction, so nothing slow runs while it holds a connection. The
+  // raw token goes only into the response, a repository gets the hash. In one
+  // transaction: lock the workspace row (this also gives the plan), then look the
+  // email up. An invited row is locked, an active member is only read (lock order
+  // in docs/architecture.md, section 4, rule 2). The role of the request is used
+  // only for a new email: an existing member keeps theirs (role changes use
+  // PATCH). The seat check runs only when a seat would be taken: a new email or
+  // an expired invite (an expired row is not counted). An active member and an
+  // unexpired invite never count against the limit. Two requests for one new
+  // email wait on the lock, so the second finds the first's row and acts as a
+  // resend.
+  async invite(actor: AuthenticatedUser, input: InviteMemberInput): Promise<InviteResult> {
+    const now = this.clock.now();
+    const token = this.tokens.newToken();
+    const tokenHash = hashToken(token);
+    const expiresAt = new Date(now.getTime() + INVITE_LIFETIME_MS);
+    const newMemberId = this.ids.newId();
+    const workspaceId = actor.workspaceId;
+
+    const result = await this.runner.run(async (tx) => {
+      const planId = toPlanId(await this.repository.lockWorkspacePlan(workspaceId, tx));
+      const seatLimit = this.plans.get(planId).limits.seats;
+
+      const checkSeat = async (): Promise<void> => {
+        const used = await this.repository.countSeats(workspaceId, now, tx);
+        if (used >= seatLimit) {
+          throw new PlanLimitReachedError("seats", seatLimit, used);
+        }
+      };
+
+      const invited = await this.repository.findInvitedByEmailForUpdate(
+        workspaceId,
+        input.email,
+        tx,
+      );
+      if (invited !== undefined) {
+        if (invited.inviteExpiresAt.getTime() <= now.getTime()) {
+          await checkSeat();
+        }
+        const changed = await this.repository.reissueInvite(
+          workspaceId,
+          invited.id,
+          { tokenHash, expiresAt, now },
+          tx,
+        );
+        if (changed !== 1) {
+          throw new Error("The invited member disappeared while it was locked");
+        }
+        return { member: toInviteResponse(invited, token), isCreated: false };
+      }
+
+      const existing = await this.repository.findByEmail(workspaceId, input.email, tx);
+      if (existing !== undefined) {
+        if (existing.status !== "active") {
+          throw new Error("An invited member appeared while the workspace was locked");
+        }
+        return { member: toInviteResponse(existing), isCreated: false };
+      }
+
+      await checkSeat();
+      await this.repository.insertInvited(
+        workspaceId,
+        {
+          id: newMemberId,
+          email: input.email,
+          role: input.role,
+          tokenHash,
+          expiresAt,
+          now,
+        },
+        tx,
+      );
+      const created: MemberRow = {
+        id: newMemberId,
+        name: input.email,
+        email: input.email,
+        role: input.role,
+        status: "invited",
+        lastActiveAt: null,
+      };
+      return { member: toInviteResponse(created, token), isCreated: true };
+    });
+    return { member: inviteResponseSchema.parse(result.member), isCreated: result.isCreated };
+  }
 
   // PATCH /members/:id. Self first, before any query: the id of the signed-in
   // user always exists, and the contract gives cannot_modify_self for every PATCH
