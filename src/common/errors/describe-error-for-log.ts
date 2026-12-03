@@ -11,6 +11,12 @@ const SAFE_CODE = /^[A-Za-z0-9_]{1,32}$/;
 const SAFE_CONSTRAINT = /^[A-Za-z0-9_]{1,63}$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
+// The one check for "this code is a plain identifier, so it may be logged or
+// chosen as a label". Shared with the database-unavailable detection.
+export function isSafeErrorCode(code: string): boolean {
+  return SAFE_CODE.test(code);
+}
+
 function hasDatabaseMarker(error: object): boolean {
   if ("query" in error && typeof error.query === "string") {
     return true;
@@ -61,7 +67,7 @@ export function describeErrorForLog(error: unknown): string {
   if (isDatabaseError(error)) {
     const parts = [`${classNameOf(error)} (database error)`];
     const code = readDatabaseErrorCode(error);
-    if (code !== undefined && SAFE_CODE.test(code)) {
+    if (code !== undefined && isSafeErrorCode(code)) {
       parts.push(`code=${code}`);
     }
     const constraint = readDatabaseConstraint(error);

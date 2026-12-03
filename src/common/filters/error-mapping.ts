@@ -1,6 +1,7 @@
 import { HttpException } from "@nestjs/common";
 import { AppError } from "../errors/app-error.js";
 import type { ResponseHeaders } from "../errors/app-error.js";
+import { classifyDatabaseUnavailable } from "../errors/database-unavailable.js";
 
 export interface ErrorBody {
   error: { code: string; message: string; details?: unknown };
@@ -12,6 +13,9 @@ export interface MappedError {
   isUnexpected: boolean;
   // Only present when the error carries headers.
   headers?: ResponseHeaders;
+  // Only present when the database could not be reached. A fixed label (an error
+  // code or a name such as pool_timeout), safe to log. Never a message.
+  databaseUnavailableLabel?: string;
 }
 
 const INTERNAL_MESSAGE = "Something went wrong";
@@ -73,6 +77,19 @@ export function mapException(exception: unknown): MappedError {
         isUnexpected: false,
       };
     }
+  }
+
+  // A database that cannot be reached is 503 for every route, not only /health.
+  // The body is fixed: nothing of the original error reaches the client.
+  const unavailableLabel = classifyDatabaseUnavailable(exception);
+  if (unavailableLabel !== undefined) {
+    const known = CODE_BY_STATUS[503];
+    return {
+      status: 503,
+      body: build(known?.code ?? "service_unavailable", known?.message ?? "Service unavailable"),
+      isUnexpected: false,
+      databaseUnavailableLabel: unavailableLabel,
+    };
   }
 
   return internal();

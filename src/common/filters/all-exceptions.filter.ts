@@ -12,6 +12,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = host.switchToHttp().getResponse<Response>();
     const mapped = mapException(exception);
 
+    if (mapped.databaseUnavailableLabel !== undefined) {
+      const requestId = String(response.getHeader("X-Request-Id") ?? "unknown");
+      this.logger.warn(
+        `Database unavailable (${mapped.databaseUnavailableLabel}), request ${requestId}`,
+      );
+    }
     if (mapped.isUnexpected) {
       const requestId = String(response.getHeader("X-Request-Id") ?? "unknown");
       // A database error is logged by class, code and constraint only: its

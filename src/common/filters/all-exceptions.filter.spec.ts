@@ -70,6 +70,25 @@ describe("AllExceptionsFilter", () => {
     expect(logged).not.toContain("Failed query");
   });
 
+  it("answers 503 for a connection error and logs a fixed label, no message and no stack", () => {
+    const errorSpy = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+    const { host, status, json } = createHost();
+    const error = Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:5432"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+    });
+    new AllExceptionsFilter().catch(error, host);
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: "service_unavailable", message: "Service unavailable" },
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledOnce();
+    const logged = warnSpy.mock.calls[0]?.map(String).join(" | ") ?? "";
+    expect(logged).toBe("Database unavailable (ECONNREFUSED), request req-id-12345");
+  });
+
   it("writes nothing when the headers are already sent", () => {
     const { host, status, setHeader } = createHost(true);
     new AllExceptionsFilter().catch(new RateLimitedError(30), host);

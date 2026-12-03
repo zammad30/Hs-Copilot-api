@@ -74,6 +74,59 @@ describe("mapException", () => {
     expect(mapException(undefined).status).toBe(500);
   });
 
+  describe("a database that cannot be reached", () => {
+    const HOST_TEXT = "connect ECONNREFUSED 10.1.2.3:5432 postgresql://user:s3cret@db.internal/app";
+
+    it("maps a connection error to 503 service_unavailable with a fixed body and a label", () => {
+      const error = Object.assign(new Error(HOST_TEXT), { code: "ECONNREFUSED" });
+      const mapped = mapException(error);
+      expect(mapped).toEqual({
+        status: 503,
+        body: { error: { code: "service_unavailable", message: "Service unavailable" } },
+        isUnexpected: false,
+        databaseUnavailableLabel: "ECONNREFUSED",
+      });
+    });
+
+    it("never puts the original message in the body or the label", () => {
+      const error = Object.assign(new Error(HOST_TEXT), { code: "ECONNREFUSED" });
+      const mapped = mapException(new Error(`Failed query: ${HOST_TEXT}`, { cause: error }));
+      const everything = JSON.stringify(mapped);
+      for (const text of ["10.1.2.3", "5432", "s3cret", "db.internal", "Failed query"]) {
+        expect(everything).not.toContain(text);
+      }
+      expect(mapped.body.error).not.toHaveProperty("details");
+      expect(mapped).not.toHaveProperty("headers");
+    });
+
+    it("maps a pool timeout by its label", () => {
+      const mapped = mapException(new Error("timeout exceeded when trying to connect"));
+      expect(mapped.status).toBe(503);
+      expect(mapped.databaseUnavailableLabel).toBe("pool_timeout");
+    });
+
+    it("keeps a unique violation, an undefined table and a closed pool as 500", () => {
+      for (const error of [
+        Object.assign(new Error("dup"), { code: "23505" }),
+        Object.assign(new Error("no table"), { code: "42P01" }),
+        new Error("Cannot use a pool after calling end on the pool"),
+      ]) {
+        const mapped = mapException(error);
+        expect(mapped.status).toBe(500);
+        expect(mapped.body.error.code).toBe("internal_error");
+        expect(mapped.isUnexpected).toBe(true);
+        expect(mapped).not.toHaveProperty("databaseUnavailableLabel");
+      }
+    });
+
+    it("leaves an AppError 503 and an HttpException 503 as they are", () => {
+      const app = mapException(new AppError(503, "service_unavailable", "Service unavailable"));
+      expect(app.status).toBe(503);
+      expect(app.databaseUnavailableLabel).toBeUndefined();
+      expect(mapException(new HttpException("x", 503)).status).toBe(503);
+    });
+  });
+
   describe("headers", () => {
     it("passes the headers of an AppError through", () => {
       const mapped = mapException(
