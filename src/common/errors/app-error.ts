@@ -45,6 +45,17 @@ export class RateLimitedError extends AppError {
   }
 }
 
+// The five reasons of the contract (Limit errors).
+export type PlanLimitReason =
+  "classifications" | "batch_uploads" | "batch_rows" | "seats" | "feature";
+
+export class PlanLimitReachedError extends AppError {
+  constructor(reason: PlanLimitReason, limit: number, used: number) {
+    super(403, "plan_limit_reached", "Plan limit reached", { reason, limit, used });
+    this.name = "PlanLimitReachedError";
+  }
+}
+
 export class ValidationFailedError extends AppError {
   constructor(issues: readonly ValidationIssue[]) {
     super(422, "validation_error", "Validation failed", { issues });

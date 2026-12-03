@@ -1,4 +1,21 @@
-import { AppError, RateLimitedError, ValidationFailedError } from "./app-error.js";
+import {
+  AppError,
+  PlanLimitReachedError,
+  RateLimitedError,
+  ValidationFailedError,
+} from "./app-error.js";
+
+describe("PlanLimitReachedError", () => {
+  it("is a 403 plan_limit_reached AppError with reason, limit and used", () => {
+    const error = new PlanLimitReachedError("seats", 5, 5);
+    expect(error).toBeInstanceOf(AppError);
+    expect(error.status).toBe(403);
+    expect(error.code).toBe("plan_limit_reached");
+    expect(error.message).toBe("Plan limit reached");
+    expect(error.details).toEqual({ reason: "seats", limit: 5, used: 5 });
+    expect(error.headers).toBeUndefined();
+  });
+});
 
 describe("AppError", () => {
   it("keeps the status, code, message, details and headers", () => {

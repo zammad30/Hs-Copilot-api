@@ -1,4 +1,4 @@
-import { readDatabaseErrorCode, readErrorCode } from "./error-code.js";
+import { readDatabaseConstraint, readDatabaseErrorCode, readErrorCode } from "./error-code.js";
 
 function withCode(code: unknown): Error {
   return Object.assign(new Error("x"), { code });
@@ -45,5 +45,40 @@ describe("readDatabaseErrorCode", () => {
     expect(readDatabaseErrorCode(new Error("x"))).toBeUndefined();
     expect(readDatabaseErrorCode(undefined)).toBeUndefined();
     expect(readDatabaseErrorCode("boom")).toBeUndefined();
+  });
+});
+
+describe("readDatabaseConstraint", () => {
+  function withConstraint(constraint: unknown): Error {
+    return Object.assign(new Error("x"), { constraint });
+  }
+
+  it("reads the constraint of the error itself and of its causes", () => {
+    expect(readDatabaseConstraint(withConstraint("users_email_key"))).toBe("users_email_key");
+    const wrapped = new Error("Failed query", { cause: withConstraint("users_email_key") });
+    expect(readDatabaseConstraint(wrapped)).toBe("users_email_key");
+    expect(readDatabaseConstraint(new Error("a", { cause: wrapped }))).toBe("users_email_key");
+  });
+
+  it("ignores a constraint that is not a string", () => {
+    expect(readDatabaseConstraint(withConstraint(42))).toBeUndefined();
+    expect(readDatabaseConstraint(withConstraint(undefined))).toBeUndefined();
+  });
+
+  it("gives up after a few levels and on a cause loop", () => {
+    const loop = new Error("loop");
+    Object.assign(loop, { cause: loop });
+    expect(readDatabaseConstraint(loop)).toBeUndefined();
+    const deep = [1, 2, 3, 4].reduce<Error>(
+      (inner) => new Error("wrap", { cause: inner }),
+      withConstraint("DEEP"),
+    );
+    expect(readDatabaseConstraint(deep)).toBeUndefined();
+  });
+
+  it("returns undefined for values without a constraint", () => {
+    expect(readDatabaseConstraint(new Error("x"))).toBeUndefined();
+    expect(readDatabaseConstraint(undefined)).toBeUndefined();
+    expect(readDatabaseConstraint("users_email_key")).toBeUndefined();
   });
 });

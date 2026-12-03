@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import request from "supertest";
 import { members } from "../src/database/schema/members.table.js";
 import { users } from "../src/database/schema/users.table.js";
-import { hashSessionToken } from "../src/modules/auth/session-token.js";
+import { hashToken } from "../src/common/tokens/opaque-token.js";
 import { createTestApp } from "./support/create-test-app.js";
 import { FakeClock } from "./support/fake-clock.js";
 import { createSignedInUser } from "./support/signed-in-user.js";
@@ -118,7 +118,7 @@ describe("GET and PATCH /me (e2e)", () => {
       const response = await testRequest(app).get(ME).set("Cookie", signedIn.cookie);
       const everything = JSON.stringify(response.body) + JSON.stringify(response.headers);
       expect(everything).not.toContain(signedIn.token);
-      expect(everything).not.toContain(hashSessionToken(signedIn.token));
+      expect(everything).not.toContain(hashToken(signedIn.token));
       expect(everything).not.toContain("not-a-real-hash");
       expect(response.headers["set-cookie"]).toBeUndefined();
     });
@@ -262,7 +262,7 @@ describe("GET and PATCH /me (e2e)", () => {
       const response = await patch(signedIn.cookie, { name: "New" });
       const everything = JSON.stringify(response.body) + JSON.stringify(response.headers);
       expect(everything).not.toContain(signedIn.token);
-      expect(everything).not.toContain(hashSessionToken(signedIn.token));
+      expect(everything).not.toContain(hashToken(signedIn.token));
       expect(response.headers["set-cookie"]).toBeUndefined();
     });
   });

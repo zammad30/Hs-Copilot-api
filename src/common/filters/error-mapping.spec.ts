@@ -1,5 +1,10 @@
 import { BadRequestException, HttpException, NotFoundException } from "@nestjs/common";
-import { AppError, RateLimitedError, ValidationFailedError } from "../errors/app-error.js";
+import {
+  AppError,
+  PlanLimitReachedError,
+  RateLimitedError,
+  ValidationFailedError,
+} from "../errors/app-error.js";
 import { mapException } from "./error-mapping.js";
 
 describe("mapException", () => {
@@ -102,6 +107,21 @@ describe("mapException", () => {
         },
         isUnexpected: false,
         headers: { "Retry-After": "120" },
+      });
+    });
+
+    it("maps a PlanLimitReachedError to the contract 403 body", () => {
+      const mapped = mapException(new PlanLimitReachedError("seats", 5, 5));
+      expect(mapped).toEqual({
+        status: 403,
+        body: {
+          error: {
+            code: "plan_limit_reached",
+            message: "Plan limit reached",
+            details: { reason: "seats", limit: 5, used: 5 },
+          },
+        },
+        isUnexpected: false,
       });
     });
   });

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { members } from "../src/database/schema/members.table.js";
 import { sessions } from "../src/database/schema/sessions.table.js";
-import { hashSessionToken } from "../src/modules/auth/session-token.js";
+import { hashToken } from "../src/common/tokens/opaque-token.js";
 import { SessionRepository } from "../src/modules/auth/session.repository.js";
 import { AuthProbeRoutesModule } from "./support/auth-probe-routes.module.js";
 import { createTestApp } from "./support/create-test-app.js";
@@ -139,7 +139,7 @@ describe("session lookup and AuthGuard (e2e)", () => {
       });
       const everything = JSON.stringify(response.body) + JSON.stringify(response.headers);
       expect(everything).not.toContain(signedIn.token);
-      expect(everything).not.toContain(hashSessionToken(signedIn.token));
+      expect(everything).not.toContain(hashToken(signedIn.token));
       expect(everything).not.toContain("not-a-real-hash");
       expect(response.headers["set-cookie"]).toBeUndefined();
       expect(response.headers["cache-control"]).toBe("no-store");
@@ -305,7 +305,7 @@ describe("session lookup and AuthGuard (e2e)", () => {
       expect(logged).toContain("ECONNRESET");
       expect(logged).not.toContain(secretText);
       expect(logged).not.toContain(signedIn.token);
-      expect(logged).not.toContain(hashSessionToken(signedIn.token));
+      expect(logged).not.toContain(hashToken(signedIn.token));
       expect(logged).not.toContain(signedIn.email);
     });
   });
@@ -330,10 +330,7 @@ describe("session lookup and AuthGuard (e2e)", () => {
 
     it("does not accept the token hash as a cookie", async () => {
       const signedIn = await user();
-      const response = await get(
-        ANY,
-        `hs_session=${hashSessionToken(signedIn.token).slice(0, 43)}`,
-      );
+      const response = await get(ANY, `hs_session=${hashToken(signedIn.token).slice(0, 43)}`);
       expect(response.status).toBe(401);
     });
   });

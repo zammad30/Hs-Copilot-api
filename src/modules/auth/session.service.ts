@@ -7,7 +7,7 @@ import { Clock } from "../../common/time/clock.js";
 import { IdGenerator } from "../../common/ids/id-generator.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
 import type { Transaction } from "../../database/transaction.js";
-import { generateSessionToken, hashSessionToken } from "./session-token.js";
+import { generateToken, hashToken } from "../../common/tokens/opaque-token.js";
 import { SessionRepository } from "./session.repository.js";
 import type { SessionLookup } from "./session.repository.js";
 
@@ -43,13 +43,13 @@ export class SessionService {
     tx?: Transaction,
   ): Promise<CreatedSession> {
     const issuedAt = this.clock.now();
-    const token = generateSessionToken();
+    const token = generateToken();
     await this.repository.createSession(
       workspaceId,
       userId,
       {
         id: this.ids.newId(),
-        tokenHash: hashSessionToken(token),
+        tokenHash: hashToken(token),
         createdAt: issuedAt,
         expiresAt: new Date(issuedAt.getTime() + SESSION_LIFETIME_MS),
       },
@@ -83,7 +83,7 @@ export class SessionService {
   // failure is logged by code only and never reaches the caller.
   async revokeIfPresent(token: string): Promise<void> {
     try {
-      await this.repository.deleteByTokenHash(hashSessionToken(token));
+      await this.repository.deleteByTokenHash(hashToken(token));
     } catch (error) {
       this.logger.warn(`Previous session could not be deleted (code ${this.codeOf(error)})`);
     }
@@ -93,7 +93,7 @@ export class SessionService {
   // or removed one. The token is never logged or returned.
   async authenticate(token: string): Promise<AuthenticatedUser | undefined> {
     const now = this.clock.now();
-    const found = await this.repository.findByTokenHash(hashSessionToken(token), now);
+    const found = await this.repository.findByTokenHash(hashToken(token), now);
     if (found === undefined) {
       return undefined;
     }
@@ -116,7 +116,7 @@ export class SessionService {
       return;
     }
     try {
-      await this.repository.deleteByTokenHash(hashSessionToken(token));
+      await this.repository.deleteByTokenHash(hashToken(token));
     } catch (error) {
       this.logger.warn(`Sign-out could not delete the session (code ${this.codeOf(error)})`);
       throw new AppError(503, "service_unavailable", "Service unavailable");

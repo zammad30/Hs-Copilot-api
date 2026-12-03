@@ -2,6 +2,8 @@ import { Logger } from "@nestjs/common";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import { Clock } from "../../common/time/clock.js";
 import { AuthService } from "./auth.service.js";
+import { openTransaction } from "../../database/transaction.js";
+import type { Database } from "../../database/database.tokens.js";
 import type { PasswordHasher } from "./password-hasher.service.js";
 import type { SessionRepository, SignInCandidateWithPasswordHash } from "./session.repository.js";
 import type { SessionService } from "./session.service.js";
@@ -216,5 +218,134 @@ describe("AuthService.requestPasswordReset", () => {
     ]) {
       expect(mock).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("AuthService.prepareCredentials and createAccount", () => {
+  const TX = openTransaction({} as unknown as Database);
+
+  function accountSetup() {
+    const { service, repository, hasher, sessions } = setup();
+    Object.assign(repository, { insertUser: vi.fn().mockResolvedValue(undefined) });
+    return {
+      service,
+      repository: repository as typeof repository & { insertUser: ReturnType<typeof vi.fn> },
+      hasher,
+      sessions,
+    };
+  }
+
+  function account(password: Awaited<ReturnType<AuthService["prepareCredentials"]>>) {
+    return {
+      workspaceId: CANDIDATE.workspaceId,
+      userId: CANDIDATE.userId,
+      email: "mina@example.test",
+      name: "Mina",
+      workspaceName: "Mina's workspace",
+      role: "admin" as const,
+      password,
+      now: NOW,
+    };
+  }
+
+  it("hashes once in prepareCredentials and returns a handle that shows no hash", async () => {
+    const { service, hasher } = accountSetup();
+    const prepared = await service.prepareCredentials("correct horse");
+    expect(hasher.hash).toHaveBeenCalledTimes(1);
+    expect(hasher.hash).toHaveBeenCalledWith("correct horse");
+    expect(JSON.stringify(prepared)).not.toContain(NEW_HASH);
+    expect(String(prepared)).not.toContain(NEW_HASH);
+  });
+
+  it("inserts the user with the prepared hash and the session in the same transaction", async () => {
+    const { service, repository, hasher, sessions } = accountSetup();
+    const prepared = await service.prepareCredentials("correct horse");
+    hasher.hash.mockClear();
+
+    const result = await service.createAccount(account(prepared), TX);
+
+    expect(hasher.hash).not.toHaveBeenCalled();
+    expect(repository.insertUser).toHaveBeenCalledWith(
+      CANDIDATE.workspaceId,
+      {
+        id: CANDIDATE.userId,
+        email: "mina@example.test",
+        name: "Mina",
+        passwordHash: NEW_HASH,
+        createdAt: NOW,
+      },
+      TX,
+    );
+    expect(sessions.createSession).toHaveBeenCalledWith(
+      CANDIDATE.workspaceId,
+      CANDIDATE.userId,
+      TX,
+    );
+    expect(result).toEqual({
+      response: {
+        session: {
+          userId: CANDIDATE.userId,
+          email: "mina@example.test",
+          workspaceId: CANDIDATE.workspaceId,
+          name: "Mina",
+          workspaceName: "Mina's workspace",
+          role: "admin",
+        },
+      },
+      token: TOKEN,
+      issuedAt: NOW,
+    });
+    expect(JSON.stringify(result)).not.toContain(NEW_HASH);
+  });
+
+  it("creates no session when the user insert fails", async () => {
+    const { service, repository, sessions } = accountSetup();
+    const prepared = await service.prepareCredentials("correct horse");
+    repository.insertUser.mockRejectedValue(new Error("boom"));
+
+    await expect(service.createAccount(account(prepared), TX)).rejects.toThrow("boom");
+    expect(sessions.createSession).not.toHaveBeenCalled();
+  });
+
+  it("refuses a handle that prepareCredentials did not make", async () => {
+    const { service } = accountSetup();
+    const fake = JSON.parse('{"nominal":true}') as never;
+    await expect(service.createAccount(account(fake), TX)).rejects.toThrow(TypeError);
+  });
+});
+
+describe("AuthService.deleteUserAndSessions", () => {
+  it("deletes the user of this workspace in the given transaction", async () => {
+    const deleteUser = vi.fn().mockResolvedValue(1);
+    const service = new AuthService(
+      { deleteUser } as unknown as SessionRepository,
+      {} as unknown as PasswordHasher,
+      {} as unknown as SessionService,
+      new FixedClock(),
+    );
+    const tx = openTransaction({} as Database);
+
+    await service.deleteUserAndSessions(CANDIDATE.workspaceId, CANDIDATE.userId, tx);
+
+    expect(deleteUser).toHaveBeenCalledTimes(1);
+    expect(deleteUser).toHaveBeenCalledWith(CANDIDATE.workspaceId, CANDIDATE.userId, tx);
+  });
+
+  it("lets a repository failure through unchanged", async () => {
+    const boom = new Error("boom");
+    const service = new AuthService(
+      { deleteUser: vi.fn().mockRejectedValue(boom) } as unknown as SessionRepository,
+      {} as unknown as PasswordHasher,
+      {} as unknown as SessionService,
+      new FixedClock(),
+    );
+
+    await expect(
+      service.deleteUserAndSessions(
+        CANDIDATE.workspaceId,
+        CANDIDATE.userId,
+        openTransaction({} as Database),
+      ),
+    ).rejects.toBe(boom);
   });
 });

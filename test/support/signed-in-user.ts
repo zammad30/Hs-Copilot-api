@@ -8,7 +8,7 @@ import { sessions } from "../../src/database/schema/sessions.table.js";
 import { users } from "../../src/database/schema/users.table.js";
 import { workspaces } from "../../src/database/schema/workspaces.table.js";
 import { PasswordHasher } from "../../src/modules/auth/password-hasher.service.js";
-import { hashSessionToken } from "../../src/modules/auth/session-token.js";
+import { hashToken } from "../../src/common/tokens/opaque-token.js";
 import { TEST_DATABASE_URL } from "./create-test-app.js";
 import type { TestDatabase } from "./test-database.js";
 
@@ -19,6 +19,8 @@ export interface UserOptions {
   // The time the rows are made at. Pass the FakeClock time of the app.
   now?: Date;
   role?: Role;
+  // A fixed member and user id, for tests that compare ids or order by them.
+  userId?: string;
   // Reuse a workspace made by an earlier call, to put a second user in it.
   workspaceId?: string;
   workspaceName?: string;
@@ -72,7 +74,7 @@ export async function createUserWithoutSession(
   const db = drizzle({ client: database.pool });
   const now = options.now ?? new Date();
   const role = options.role ?? "admin";
-  const userId = randomUUID();
+  const userId = options.userId ?? randomUUID();
   const email = options.email ?? `user-${userId}@example.test`;
   const name = options.name ?? "Test User";
   const workspaceName = options.workspaceName ?? "Test workspace";
@@ -136,13 +138,48 @@ export async function createSignedInUser(
       id: sessionId,
       workspaceId: user.workspaceId,
       userId: user.userId,
-      tokenHash: hashSessionToken(token),
+      tokenHash: hashToken(token),
       createdAt: now,
       lastUsedAt: options.lastUsedAt ?? now,
       expiresAt: options.expiresAt ?? new Date(now.getTime() + 7 * DAY_MS),
     });
 
   return { ...user, cookie: `hs_session=${token}`, token, sessionId };
+}
+
+export interface InvitedMemberOptions {
+  workspaceId: string;
+  email: string;
+  role?: Role;
+  // A fixed member id, for tests that compare ids or order by them.
+  id?: string;
+  now?: Date;
+}
+
+// Inserts an invited member (a token hash, an expiry, no last_active_at, no user
+// row) straight into the table. There is no invite endpoint yet. The token itself
+// is thrown away: tests only need the row.
+export async function createInvitedMember(
+  database: TestDatabase,
+  options: InvitedMemberOptions,
+): Promise<{ readonly id: string; readonly tokenHash: string }> {
+  const now = options.now ?? new Date();
+  const id = options.id ?? randomUUID();
+  const tokenHash = hashToken(randomBytes(32).toString("base64url"));
+  await drizzle({ client: database.pool })
+    .insert(members)
+    .values({
+      id,
+      workspaceId: options.workspaceId,
+      email: options.email,
+      role: options.role ?? "analyst",
+      status: "invited",
+      inviteTokenHash: tokenHash,
+      inviteExpiresAt: new Date(now.getTime() + 7 * DAY_MS),
+      lastActiveAt: null,
+      createdAt: now,
+    });
+  return { id, tokenHash };
 }
 
 // Removes a member in the order the members service will use: user first (its
