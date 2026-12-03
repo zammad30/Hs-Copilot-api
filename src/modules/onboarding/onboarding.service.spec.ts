@@ -224,3 +224,135 @@ describe("OnboardingService.signUp", () => {
     expect(runner.run).not.toHaveBeenCalled();
   });
 });
+
+const INVITE_ID = "2e9d1c4b-6a53-4b87-8d21-4f6a9c0e1b55";
+const ACCEPT_INPUT = { token: TOKEN, name: "Sam Poe", password: "correct horse" };
+const INVITE = {
+  memberId: INVITE_ID,
+  workspaceId: WORKSPACE_ID,
+  email: "invited@example.test",
+  role: "reviewer" as const,
+  workspaceName: "Mina Lee's workspace",
+};
+
+function acceptSetup() {
+  const base = setup();
+  const members = {
+    assertInviteUsable: vi.fn().mockImplementation(() => {
+      base.events.push("precheck");
+      return Promise.resolve();
+    }),
+    activateInvite: vi.fn().mockImplementation(() => {
+      base.events.push("activate");
+      return Promise.resolve(INVITE);
+    }),
+  };
+  const service = new OnboardingService(
+    base.auth as unknown as AuthService,
+    base.sessions as unknown as SessionService,
+    {} as unknown as WorkspacesService,
+    members as unknown as MembersService,
+    {} as unknown as ReviewRulesService,
+    base.runner as unknown as TransactionRunner,
+    { newId: vi.fn() } as unknown as IdGenerator,
+    base.clock,
+  );
+  return { ...base, service, members };
+}
+
+describe("OnboardingService.acceptInvite", () => {
+  it("checks the token, hashes, then activates and creates the account inside one run", async () => {
+    const { service, events } = acceptSetup();
+    await service.acceptInvite(ACCEPT_INPUT, undefined);
+    expect(events).toEqual(["precheck", "hash", "begin", "activate", "account", "commit"]);
+  });
+
+  it("never hashes a password for a token the pre-check refuses", async () => {
+    const { service, members, auth, runner } = acceptSetup();
+    members.assertInviteUsable.mockRejectedValue(new AppError(400, "invalid_invite", "x"));
+
+    const error = await failure(service.acceptInvite(ACCEPT_INPUT, OLD_TOKEN));
+
+    expect(error).toMatchObject({ status: 400, code: "invalid_invite" });
+    expect(auth.prepareCredentials).not.toHaveBeenCalled();
+    expect(runner.run).not.toHaveBeenCalled();
+  });
+
+  it("takes the email, the role and the workspace name from the invite and the name from the request", async () => {
+    const { service, auth, members } = acceptSetup();
+    const result = await service.acceptInvite(ACCEPT_INPUT, undefined);
+
+    expect(result).toBe(RESULT);
+    expect(members.activateInvite).toHaveBeenCalledWith(TOKEN, NOW, TX);
+    expect(auth.createAccount).toHaveBeenCalledWith(
+      {
+        workspaceId: WORKSPACE_ID,
+        userId: INVITE_ID,
+        email: "invited@example.test",
+        name: "Sam Poe",
+        workspaceName: "Mina Lee's workspace",
+        role: "reviewer",
+        password: PREPARED,
+        now: NOW,
+      },
+      TX,
+    );
+  });
+
+  it("reads the clock for the pre-check and again after the hash", async () => {
+    const { service, clock } = acceptSetup();
+    await service.acceptInvite(ACCEPT_INPUT, undefined);
+    expect(clock.calls).toBe(2);
+  });
+
+  it("hashes the password exactly as sent", async () => {
+    const { service, auth } = acceptSetup();
+    await service.acceptInvite({ ...ACCEPT_INPUT, password: "  spaced  " }, undefined);
+    expect(auth.prepareCredentials).toHaveBeenCalledWith("  spaced  ");
+  });
+
+  it("gives 400 when the locked check finds the invite gone, and revokes nothing", async () => {
+    const { service, members, sessions } = acceptSetup();
+    members.activateInvite.mockRejectedValue(new AppError(400, "invalid_invite", "x"));
+
+    const error = await failure(service.acceptInvite(ACCEPT_INPUT, OLD_TOKEN));
+
+    expect(error).toMatchObject({ status: 400, code: "invalid_invite" });
+    expect(sessions.revokeIfPresent).not.toHaveBeenCalled();
+  });
+
+  it("maps a unique violation on users_email_key to 409 email_taken, after the rollback", async () => {
+    const { service, auth, events, sessions } = acceptSetup();
+    auth.createAccount.mockRejectedValue(uniqueViolation("users_email_key"));
+
+    const error = await failure(service.acceptInvite(ACCEPT_INPUT, OLD_TOKEN));
+
+    expect(error).toMatchObject({ status: 409, code: "email_taken" });
+    expect(events.at(-1)).toBe("rollback");
+    expect(sessions.revokeIfPresent).not.toHaveBeenCalled();
+  });
+
+  it("rethrows a unique violation of another constraint", async () => {
+    const { service, auth } = acceptSetup();
+    const original = uniqueViolation("users_pkey");
+    auth.createAccount.mockRejectedValue(original);
+    expect(await failure(service.acceptInvite(ACCEPT_INPUT, undefined))).toBe(original);
+  });
+
+  it("revokes the incoming session only after the commit", async () => {
+    const { service, sessions, events } = acceptSetup();
+    sessions.revokeIfPresent.mockImplementation(() => {
+      events.push("revoke");
+      return Promise.resolve();
+    });
+    await service.acceptInvite(ACCEPT_INPUT, OLD_TOKEN);
+    expect(sessions.revokeIfPresent).toHaveBeenCalledWith(OLD_TOKEN);
+    expect(events.indexOf("revoke")).toBeGreaterThan(events.indexOf("commit"));
+  });
+
+  it("revokes nothing without a cookie", async () => {
+    const { service, sessions } = acceptSetup();
+    await service.acceptInvite(ACCEPT_INPUT, undefined);
+    expect(sessions.revokeIfPresent).not.toHaveBeenCalled();
+  });
+});

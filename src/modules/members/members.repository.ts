@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { and, count, eq, gt, or, sql } from "drizzle-orm";
 import { ROLES } from "../../common/decorators/roles.decorator.js";
 import type { Role } from "../../common/decorators/roles.decorator.js";
+import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
 import { DATABASE } from "../../database/database.tokens.js";
 import type { Database } from "../../database/database.tokens.js";
@@ -52,6 +53,15 @@ export interface MemberRow {
 
 export interface InvitedMemberRow extends MemberRow {
   readonly inviteExpiresAt: Date;
+}
+
+// An invite found by its token: everything the session of the new user needs.
+export interface InviteByToken {
+  readonly memberId: string;
+  readonly workspaceId: WorkspaceId;
+  readonly email: string;
+  readonly role: Role;
+  readonly workspaceName: string;
 }
 
 export interface PageWindow {
@@ -247,6 +257,84 @@ export class MemberRepository {
       lastActiveAt: row.lastActiveAt,
       inviteExpiresAt: row.inviteExpiresAt,
     };
+  }
+
+  // Accept-invite (task 3l). The one lookup keyed by the SHA-256 of an invite
+  // token and not by a workspace id: the token is the credential and the workspace
+  // is the answer. The hash is globally unique (partial unique index), so at most
+  // one row matches. Only an invited member whose invite has not expired matches
+  // (expired means invite_expires_at <= now). The join on workspaces is read-only
+  // and only supplies the name (docs/architecture.md section 4, rule 1). With lock
+  // the members row is locked FOR UPDATE and the workspace row is not, so the
+  // workspace lock of an invite or of the last-admin trigger is never waited for.
+  // After a lock wait Postgres checks the conditions again, so a token that was
+  // used or replaced in the meantime matches nothing.
+  async findInviteByTokenHash(
+    tokenHash: string,
+    now: Date,
+    options: { readonly lock: boolean },
+    tx?: Transaction,
+  ): Promise<InviteByToken | undefined> {
+    const query = executorOf(this.db, tx)
+      .select({
+        memberId: members.id,
+        workspaceId: members.workspaceId,
+        email: members.email,
+        role: members.role,
+        workspaceName: workspaces.name,
+      })
+      .from(members)
+      .innerJoin(workspaces, eq(workspaces.id, members.workspaceId))
+      .where(
+        and(
+          eq(members.inviteTokenHash, tokenHash),
+          eq(members.status, "invited"),
+          gt(members.inviteExpiresAt, now),
+        ),
+      )
+      .limit(1);
+    const rows = await (options.lock ? query.for("update", { of: members }) : query);
+    const row = rows[0];
+    if (row === undefined) {
+      return undefined;
+    }
+    return {
+      memberId: row.memberId,
+      workspaceId: parseWorkspaceId(row.workspaceId),
+      email: row.email,
+      role: toRole(row.role),
+      workspaceName: row.workspaceName,
+    };
+  }
+
+  // Turns an invited member into an active one: no token hash, no expiry
+  // (members_invite_state), last_active_at set now (contract, Members). The
+  // last-admin trigger does not act on it, because it only watches active admins.
+  // Matches only status invited and returns the rows changed.
+  async activateInvited(
+    workspaceId: WorkspaceId,
+    memberId: string,
+    now: Date,
+    tx?: Transaction,
+  ): Promise<number> {
+    const changed = await executorOf(this.db, tx)
+      .update(members)
+      .set({
+        status: "active",
+        inviteTokenHash: null,
+        inviteExpiresAt: null,
+        lastActiveAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(members.workspaceId, workspaceId),
+          eq(members.id, memberId),
+          eq(members.status, "invited"),
+        ),
+      )
+      .returning({ id: members.id });
+    return changed.length;
   }
 
   // The member with this email in the workspace, active or invited, with no lock.

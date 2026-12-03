@@ -18,7 +18,7 @@ import type { Transaction } from "../../database/transaction.js";
 import { AuthService } from "../auth/auth.service.js";
 import { PlanCatalog } from "../plans/plan-catalog.js";
 import { MemberRepository } from "./members.repository.js";
-import type { MemberRow } from "./members.repository.js";
+import type { InviteByToken, MemberRow } from "./members.repository.js";
 import {
   inviteResponseSchema,
   memberListResponseSchema,
@@ -47,6 +47,14 @@ function requireWellFormedId(memberId: string): void {
     throw new AppError(404, "not_found", "Resource not found");
   }
 }
+
+// One error and one message for every reason a token is refused (unknown, used,
+// replaced by a resend, deleted, expired), so nothing tells which case it was.
+function invalidInvite(): AppError {
+  return new AppError(400, "invalid_invite", "Invalid or expired invite");
+}
+
+export type AcceptedInvite = InviteByToken;
 
 // An invite token works for 7 days (contract, Members). A resend starts the 7
 // days again.
@@ -260,6 +268,46 @@ export class MembersService {
     return memberListResponseSchema.parse(
       buildListResponse(rows.map(toMemberResponse), total, query),
     );
+  }
+
+  // Accept-invite, step 1: an unlocked check, so a token that is unknown, used,
+  // replaced, deleted or expired is refused before the caller hashes a password.
+  // It is only an optimization: activateInvite checks again under the lock.
+  async assertInviteUsable(token: string, now: Date): Promise<void> {
+    const found = await this.repository.findInviteByTokenHash(hashToken(token), now, {
+      lock: false,
+    });
+    if (found === undefined) {
+      throw invalidInvite();
+    }
+  }
+
+  // Accept-invite, step 2, inside the caller's transaction: locks the member row
+  // FOR UPDATE (never the workspace row, docs/architecture.md section 4, rule 2),
+  // checks the token again, and makes the member active. Two accepts of one token,
+  // or an accept and a resend or a removal, queue on that row, and the one that
+  // waits finds no matching row afterwards. The raw token never reaches the
+  // repository, only its hash.
+  async activateInvite(token: string, now: Date, tx: Transaction): Promise<AcceptedInvite> {
+    const invite = await this.repository.findInviteByTokenHash(
+      hashToken(token),
+      now,
+      { lock: true },
+      tx,
+    );
+    if (invite === undefined) {
+      throw invalidInvite();
+    }
+    const changed = await this.repository.activateInvited(
+      invite.workspaceId,
+      invite.memberId,
+      now,
+      tx,
+    );
+    if (changed !== 1) {
+      throw new Error("The invited member disappeared while it was locked");
+    }
+    return invite;
   }
 
   // The first member of a new workspace is an active admin who has just been

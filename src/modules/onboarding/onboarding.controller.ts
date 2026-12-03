@@ -7,8 +7,8 @@ import { APP_CONFIG } from "../../config/app-config.js";
 import type { AppConfig } from "../../config/app-config.js";
 import type { AuthResponse } from "../auth/auth.schemas.js";
 import { SessionService } from "../auth/session.service.js";
-import { signUpSchema } from "./onboarding.schemas.js";
-import type { SignUpInput } from "./onboarding.schemas.js";
+import { acceptInviteSchema, signUpSchema } from "./onboarding.schemas.js";
+import type { AcceptInviteInput, SignUpInput } from "./onboarding.schemas.js";
 import { OnboardingService } from "./onboarding.service.js";
 
 @Controller("auth")
@@ -30,6 +30,27 @@ export class OnboardingController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuthResponse> {
     const result = await this.onboarding.signUp(body, readSessionToken(request.headers.cookie));
+    attachSession(response, result, {
+      isSecure: isSecureCookie(this.config.nodeEnv),
+      sweep: () => this.sessions.sweepExpiredIfDue(),
+    });
+    return result.response;
+  }
+
+  // Public and rate limited by the middleware of RateLimitModule (scope
+  // accept-invite), which runs before this. Same cookie and sweep as sign-up.
+  @Public()
+  @Post("accept-invite")
+  @HttpCode(201)
+  async acceptInvite(
+    @Body({ schema: acceptInviteSchema }) body: AcceptInviteInput,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<AuthResponse> {
+    const result = await this.onboarding.acceptInvite(
+      body,
+      readSessionToken(request.headers.cookie),
+    );
     attachSession(response, result, {
       isSecure: isSecureCookie(this.config.nodeEnv),
       sweep: () => this.sessions.sweepExpiredIfDue(),

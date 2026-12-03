@@ -6,19 +6,16 @@ import { Logger } from "@nestjs/common";
 import { RateLimitRepository } from "../src/modules/rate-limit/rate-limit.repository.js";
 import { createTestApp } from "./support/create-test-app.js";
 import { FakeClock } from "./support/fake-clock.js";
-import {
-  AlwaysUnauthenticatedGuardModule,
-  FakeAuthRoutesModule,
-} from "./support/rate-limit-routes.module.js";
+import { AlwaysUnauthenticatedGuardModule } from "./support/rate-limit-routes.module.js";
 import { createTestDatabase } from "./support/test-database.js";
 import { testRequest } from "./support/test-request.js";
 import type { TestDatabase } from "./support/test-database.js";
 import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 // The generic limit tests use the real POST /auth/reset: public, always 200 for
-// a valid body, and it needs no user. Accept-invite is still a fake route.
-// Sign-in has its own limit tests in test/sign-in.e2e-spec.ts. Sign-up is real: an
-// empty body gives 422 and still counts.
+// a valid body, and it needs no user. Sign-in has its own limit tests in
+// test/sign-in.e2e-spec.ts. Sign-up and accept-invite are real: an empty body
+// gives 422 and still counts.
 const RESET = "/api/v1/auth/reset";
 const SIGN_IN = "/api/v1/auth/sign-in";
 const VALID_BODY = { email: "person@example.test" };
@@ -59,7 +56,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       databaseUrl: database.url,
       clock: options.clock,
       trustProxyHops: options.trustProxyHops,
-      extraModules: options.modules ?? [FakeAuthRoutesModule],
+      extraModules: options.modules,
     });
     apps.push(app);
     return app;
@@ -150,7 +147,7 @@ describe("rate limit on the auth routes (e2e)", () => {
       const others: [string, object, number][] = [
         [SIGN_IN, { email: "person@example.test", password: "x" }, 401],
         ["/api/v1/auth/sign-up", {}, 422],
-        ["/api/v1/auth/accept-invite", {}, 200],
+        ["/api/v1/auth/accept-invite", {}, 422],
       ];
       for (const [path, body, status] of others) {
         for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
@@ -192,7 +189,7 @@ describe("rate limit on the auth routes (e2e)", () => {
     // with the guard first cannot be built (docs/architecture.md, section 12).
     it("answers 429 before 401 when a guard answers 401 to every request", async () => {
       const app = await build({
-        modules: [FakeAuthRoutesModule, AlwaysUnauthenticatedGuardModule],
+        modules: [AlwaysUnauthenticatedGuardModule],
       });
       for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
         const response = await reset(app);
