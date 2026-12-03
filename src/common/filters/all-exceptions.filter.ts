@@ -1,6 +1,7 @@
 import { Catch, Logger } from "@nestjs/common";
 import type { ArgumentsHost, ExceptionFilter } from "@nestjs/common";
 import type { Response } from "express";
+import { describeErrorForLog } from "../errors/describe-error-for-log.js";
 import { mapException } from "./error-mapping.js";
 
 @Catch()
@@ -11,10 +12,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const response = host.switchToHttp().getResponse<Response>();
     const mapped = mapException(exception);
 
+    if (mapped.databaseUnavailableLabel !== undefined) {
+      const requestId = String(response.getHeader("X-Request-Id") ?? "unknown");
+      this.logger.warn(
+        `Database unavailable (${mapped.databaseUnavailableLabel}), request ${requestId}`,
+      );
+    }
     if (mapped.isUnexpected) {
       const requestId = String(response.getHeader("X-Request-Id") ?? "unknown");
-      const stack = exception instanceof Error ? exception.stack : String(exception);
-      this.logger.error(`Unexpected error, request ${requestId}`, stack);
+      // A database error is logged by class, code and constraint only: its
+      // message can hold the SQL and the parameters (emails, hashes, tokens).
+      this.logger.error(`Unexpected error, request ${requestId}`, describeErrorForLog(exception));
     }
 
     if (response.headersSent) {

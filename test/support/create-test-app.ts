@@ -24,6 +24,10 @@ export interface TestAppOptions {
   trustProxyHops?: number;
   // PASSWORD_HASH_LOG_N. Default 10 (N=1024), so tests that hash stay fast.
   passwordHashLogN?: number;
+  // DATABASE_CONNECTION_TIMEOUT_MS (the schema allows 1000 to 60000). Default:
+  // the schema default. Used by tests that point the app at a server that
+  // never answers.
+  databaseConnectionTimeoutMs?: number;
   // Takes over the time of the app's Clock. The app must have a module that
   // imports ClockModule, otherwise there is no Clock to take over.
   clock?: FakeClock;
@@ -37,6 +41,9 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<NestE
     DATABASE_URL: options.databaseUrl ?? TEST_DATABASE_URL,
     TRUST_PROXY_HOPS: String(options.trustProxyHops ?? 0),
     PASSWORD_HASH_LOG_N: String(options.passwordHashLogN ?? 10),
+    ...(options.databaseConnectionTimeoutMs === undefined
+      ? {}
+      : { DATABASE_CONNECTION_TIMEOUT_MS: String(options.databaseConnectionTimeoutMs) }),
   });
   const app = await createApp(config, {
     extraModules: options.extraModules,

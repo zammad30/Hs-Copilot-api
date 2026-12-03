@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { ROLES } from "../../common/decorators/roles.decorator.js";
 import { strictObject } from "../../common/pipes/strict-object.js";
+import { personNameSchema } from "../../common/pipes/text-schema.js";
 
-// 1 to 100 characters after trimming (contract, Auth and sessions).
-export const updateMeSchema = strictObject({ name: z.string().trim().min(1).max(100) });
+// 1 to 100 characters after trimming, no NUL (contract, Auth and sessions).
+export const updateMeSchema = strictObject({ name: personNameSchema });
 
 export type UpdateMeInput = z.infer<typeof updateMeSchema>;
 

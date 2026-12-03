@@ -51,6 +51,44 @@ describe("AllExceptionsFilter", () => {
     expect(String(logSpy.mock.calls[0]?.[0])).toContain("req-id-12345");
   });
 
+  it("logs a database error by class and code only, never its message or stack", () => {
+    const logSpy = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const pgError = Object.assign(new Error('key "alice@example.test" is bad'), {
+      code: "23505",
+      severity: "ERROR",
+      constraint: "users_email_key",
+    });
+    const error = new Error("Failed query: insert ... params: alice@example.test,$scrypt$x", {
+      cause: pgError,
+    });
+    new AllExceptionsFilter().catch(error, createHost().host);
+    expect(logSpy).toHaveBeenCalledOnce();
+    const logged = logSpy.mock.calls[0]?.map(String).join(" | ") ?? "";
+    expect(logged).toContain("code=23505");
+    expect(logged).toContain("constraint=users_email_key");
+    expect(logged).not.toContain("alice@example.test");
+    expect(logged).not.toContain("Failed query");
+  });
+
+  it("answers 503 for a connection error and logs a fixed label, no message and no stack", () => {
+    const errorSpy = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+    const { host, status, json } = createHost();
+    const error = Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:5432"), {
+      code: "ECONNREFUSED",
+      syscall: "connect",
+    });
+    new AllExceptionsFilter().catch(error, host);
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({
+      error: { code: "service_unavailable", message: "Service unavailable" },
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledOnce();
+    const logged = warnSpy.mock.calls[0]?.map(String).join(" | ") ?? "";
+    expect(logged).toBe("Database unavailable (ECONNREFUSED), request req-id-12345");
+  });
+
   it("writes nothing when the headers are already sent", () => {
     const { host, status, setHeader } = createHost(true);
     new AllExceptionsFilter().catch(new RateLimitedError(30), host);

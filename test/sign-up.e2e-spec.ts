@@ -260,6 +260,12 @@ describe("POST /auth/sign-up (e2e)", () => {
       ["a name over 100 characters", { ...VALID, name: "n".repeat(101) }, "name"],
       ["a name with a NUL character", { ...VALID, name: "Mi\u0000na" }, "name"],
       ["a bad email", { ...VALID, email: "not-an-email" }, "email"],
+      ["a NUL character in the email", { ...VALID, email: "mi\u0000na@example.test" }, "email"],
+      [
+        "a NUL character at the end of the email",
+        { ...VALID, email: "mina@example.test\u0000" },
+        "email",
+      ],
       ["an email over 254 characters", { ...VALID, email: `${"a".repeat(250)}@x.test` }, "email"],
       ["a password of 7 characters", { ...VALID, password: "1234567" }, "password"],
       ["a password of 129 characters", { ...VALID, password: "p".repeat(129) }, "password"],

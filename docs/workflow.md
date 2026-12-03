@@ -32,7 +32,7 @@ One small task at a time. Never more than one module or one concern per task.
 | 0     | Contract review: close the gaps in docs/api-contract.md                                            | done (contract version 3) |
 | 1     | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | done                      |
 | 2     | Database, migrations, identity tables                                                              | done                      |
-| 3     | Auth, sessions, roles, members, plans catalog, seed                                                | in progress               |
+| 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
 | 4     | Workspace endpoints, plan limits, usage, expiry                                                    |                           |
 | 5     | Classifications, decisions, audit trail, review rules                                              |                           |
 | 6     | Batches and export                                                                                 |                           |
@@ -84,7 +84,7 @@ Each task is planned first. No new dependency is expected in Phase 3. The one ne
 | 3k-2 | `POST /members/invite` (done, 3k is done): seat check under the workspace lock, token, resend, concurrency tests                                                                                                               |
 | 3l-1 | Shared session response helper (done): `attachSession` in `src/common/http`, used by sign-in and sign-up, no behavior change                                                                                                   |
 | 3l-2 | `POST /auth/accept-invite` (done, 3l is done): token-keyed lookup, unlocked pre-check before hashing, member row lock, `email_taken` rollback, concurrency tests                                                               |
-| 3m   | Seed script (open item 10 is decided first)                                                                                                                                                                                    |
+| 3m   | Seed script (done, Phase 3 is done): `npm run db:seed`, demo workspace with 4 active members and 1 invited, run by hand against Neon with the direct URL                                                                      |
 
 Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 
