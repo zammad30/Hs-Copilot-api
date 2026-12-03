@@ -279,6 +279,14 @@ describe("POST /auth/sign-in (e2e)", () => {
       }
     });
 
+    it("refuses a NUL character in the email with 422, never a 500", async () => {
+      for (const email of ["m\u0000m@example.test", "m@example.test\u0000"]) {
+        const response = await signIn({ email, password: PASSWORD });
+        expect(response.status).toBe(422);
+        expect(response.body.error.code).toBe("validation_error");
+      }
+    });
+
     it("refuses an unknown field with 422", async () => {
       const response = await signIn({
         email: "m@example.test",

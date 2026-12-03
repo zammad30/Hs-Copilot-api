@@ -122,6 +122,8 @@ describe("POST /auth/reset (e2e)", () => {
       ["a non-string", { email: 5 }],
       ["null", { email: null }],
       ["an email over 254 characters", { email: `${"a".repeat(250)}@example.test` }],
+      ["a NUL character in the local part", { email: "per\u0000son@example.test" }],
+      ["a NUL character at the end", { email: "person@example.test\u0000" }],
     ])("answers 422 for %s", async (_name, body) => {
       const response = await post(body);
       expect(response.status).toBe(422);

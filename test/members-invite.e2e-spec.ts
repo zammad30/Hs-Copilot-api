@@ -554,6 +554,16 @@ describe("POST /members/invite (e2e)", () => {
       ["a missing email", { role: "analyst" }, "email"],
       ["a bad email", { email: "not-an-email", role: "analyst" }, "email"],
       [
+        "a NUL character in the email",
+        { email: "ne\u0000w@example.test", role: "analyst" },
+        "email",
+      ],
+      [
+        "a NUL character at the end of the email",
+        { email: "new@example.test\u0000", role: "analyst" },
+        "email",
+      ],
+      [
         "an email over 254 characters",
         { email: `${"a".repeat(250)}@example.test`, role: "analyst" },
         "email",

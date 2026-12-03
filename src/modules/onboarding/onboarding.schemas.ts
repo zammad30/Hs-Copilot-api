@@ -1,18 +1,11 @@
 import { z } from "zod";
 import { emailSchema } from "../../common/pipes/email-schema.js";
 import { strictObject } from "../../common/pipes/strict-object.js";
+import { personNameSchema } from "../../common/pipes/text-schema.js";
 
-// Name: 1 to 100 characters after trimming. A NUL character is refused here
-// because Postgres cannot store it (it would be a 500 at the insert). The
+// The name rule lives in common (NUL-safe text), shared with PATCH /me. The
 // password is counted exactly as sent: no trimming, no composition rules.
 // Shared by sign-up and accept-invite, so the two cannot drift apart.
-export const personNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(100)
-  .refine((value) => !value.includes("\0"), { error: "Invalid character" });
-
 export const newPasswordSchema = z.string().min(8).max(128);
 
 export const signUpSchema = strictObject({

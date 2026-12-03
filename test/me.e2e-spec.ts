@@ -175,6 +175,19 @@ describe("GET and PATCH /me (e2e)", () => {
       expect((await readUser(signedIn.userId)).name).toBe("Keep");
     });
 
+    it("refuses a NUL character in the name with 422 and keeps the stored name", async () => {
+      const signedIn = await user({ name: "Keep" });
+      for (const name of ["Mi\u0000na", "\u0000", "Ann\u0000", "  \u0000  "]) {
+        const response = await patch(signedIn.cookie, { name });
+        expect(response.status).toBe(422);
+        expect(response.body.error.code).toBe("validation_error");
+        expect(response.body.error.details.issues).toEqual([
+          { path: "name", message: "Invalid character" },
+        ]);
+      }
+      expect((await readUser(signedIn.userId)).name).toBe("Keep");
+    });
+
     it("refuses an unknown field with 422 and changes nothing", async () => {
       const signedIn = await user({ name: "Keep" });
       const response = await patch(signedIn.cookie, {
