@@ -118,6 +118,8 @@ A feature folder under `src/modules/<name>` may also hold `<name>.repository.ts`
 - Unknown errors become 500 `internal_error` with a generic message. Details go to the log, never to the client.
 - The full list of codes lives in docs/api-contract.md (closed in Phase 0).
 - `AppError` may carry response headers. A 429 sets `Retry-After` and `details.retryAfterSeconds` (task 3b).
+- A database that cannot be reached is 503 `service_unavailable` for every route (open item 12). `classifyDatabaseUnavailable` (`src/common/errors/database-unavailable.ts`) looks at the error and its causes to a depth of 3 for a Node socket code, a SQLSTATE of class 08 or a shutdown code, or one of four exact pg messages, and `mapException` turns a match into the fixed 503 body. No repository handles it. A pool closed with `end()` is not a match and stays 500. The log line is fixed text with a label, never the driver message. A rate limited auth route answers 503 too while the database is down, because its counter fails closed through the same filter.
+- Unexpected errors are logged through `describeErrorForLog` (`src/common/errors/describe-error-for-log.ts`): a database error by class, code and constraint only (its message holds the SQL and the parameters), any other error with its stack.
 
 ## 8. Free-tier facts that shape the design
 
