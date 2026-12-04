@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, like, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   AUDIT_ACTIONS,
@@ -148,6 +148,103 @@ function toAuditAction(value: string): AuditAction {
   return action;
 }
 
+// What a list asks for. `createdAfter` is the expiry cutoff of the workspace plan
+// and is always set. `expiringUntil` narrows to the records that expire soon.
+// `descriptionPattern` is an ILIKE pattern with the wildcards already escaped,
+// `codeDigits` a digits-only term that also matches the stored codes.
+export interface ClassificationFilter {
+  readonly createdAfter: Date;
+  readonly expiringUntil?: Date;
+  readonly statuses?: readonly ClassificationStatus[];
+  readonly descriptionPattern?: string;
+  readonly codeDigits?: string;
+  readonly sort: {
+    readonly field: "updatedAt" | "createdAt" | "confidence";
+    readonly descending: boolean;
+  };
+}
+
+const SORT_COLUMNS = {
+  updatedAt: classifications.updatedAt,
+  createdAt: classifications.createdAt,
+  confidence: classifications.confidence,
+} as const;
+
+function filterConditions(workspaceId: WorkspaceId, filter: ClassificationFilter) {
+  const conditions = [
+    eq(classifications.workspaceId, workspaceId),
+    gt(classifications.createdAt, filter.createdAfter),
+  ];
+  if (filter.expiringUntil !== undefined) {
+    conditions.push(lte(classifications.createdAt, filter.expiringUntil));
+  }
+  if (filter.statuses !== undefined && filter.statuses.length > 0) {
+    conditions.push(inArray(classifications.status, [...filter.statuses]));
+  }
+  if (filter.descriptionPattern !== undefined) {
+    const matches = [ilike(classifications.description, filter.descriptionPattern)];
+    if (filter.codeDigits !== undefined) {
+      const pattern = `%${filter.codeDigits}%`;
+      matches.push(
+        like(classifications.suggestedCode, pattern),
+        like(classifications.finalCode, pattern),
+      );
+    }
+    const combined = or(...matches);
+    if (combined !== undefined) {
+      conditions.push(combined);
+    }
+  }
+  return and(...conditions);
+}
+
+type ClassificationTableRow = typeof classifications.$inferSelect;
+
+// Maps a table row to the repository row. A list summary leaves out the jsonb that
+// it does not show (candidates, evidence, path), so it is not read through zod.
+function toClassificationRow(
+  row: ClassificationTableRow,
+  agentRunId: string | null,
+  isSummary: boolean,
+): ClassificationRow {
+  const snapshot: DecisionState | null =
+    row.prevStatus === null
+      ? null
+      : {
+          status: toStatus(row.prevStatus),
+          finalCode: row.prevFinalCode,
+          overridden: row.prevOverridden === true,
+          path: row.prevPath === null ? null : pathSchema.parse(row.prevPath),
+        };
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    description: row.description,
+    sku: row.sku,
+    material: row.material,
+    intendedUse: row.intendedUse,
+    origin: row.origin,
+    jurisdiction: toJurisdiction(row.jurisdiction),
+    suggestedCode: row.suggestedCode,
+    finalCode: row.finalCode,
+    overridden: row.overridden,
+    confidence: Number(row.confidence),
+    status: toStatus(row.status),
+    candidates: isSummary ? [] : z.array(candidateSchema).parse(row.candidates),
+    evidence: isSummary ? [] : z.array(evidenceSchema).parse(row.evidence),
+    path: isSummary || row.path === null ? null : pathSchema.parse(row.path),
+    model:
+      row.modelVersion === null || row.modelIsSample === null
+        ? null
+        : { version: row.modelVersion, isSample: row.modelIsSample },
+    createdBy: row.createdBy,
+    snapshot,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    agentRunId,
+  };
+}
+
 // Owner of classifications and their audit entries (docs/architecture.md, section
 // 4, rule 7). Every method takes the workspace id first, so a query without it does
 // not compile. The numeric confidence comes back as a string from the driver and
@@ -253,43 +350,48 @@ export class ClassificationRepository {
     if (first === undefined) {
       return undefined;
     }
-    const row = first.row;
-    const snapshot: DecisionState | null =
-      row.prevStatus === null
-        ? null
-        : {
-            status: toStatus(row.prevStatus),
-            finalCode: row.prevFinalCode,
-            overridden: row.prevOverridden === true,
-            path: row.prevPath === null ? null : pathSchema.parse(row.prevPath),
-          };
-    return {
-      id: row.id,
-      workspaceId: row.workspaceId,
-      description: row.description,
-      sku: row.sku,
-      material: row.material,
-      intendedUse: row.intendedUse,
-      origin: row.origin,
-      jurisdiction: toJurisdiction(row.jurisdiction),
-      suggestedCode: row.suggestedCode,
-      finalCode: row.finalCode,
-      overridden: row.overridden,
-      confidence: Number(row.confidence),
-      status: toStatus(row.status),
-      candidates: z.array(candidateSchema).parse(row.candidates),
-      evidence: z.array(evidenceSchema).parse(row.evidence),
-      path: row.path === null ? null : pathSchema.parse(row.path),
-      model:
-        row.modelVersion === null || row.modelIsSample === null
-          ? null
-          : { version: row.modelVersion, isSample: row.modelIsSample },
-      createdBy: row.createdBy,
-      snapshot,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      agentRunId: first.agentRunId,
-    };
+    return toClassificationRow(first.row, first.agentRunId, false);
+  }
+
+  // One page of the workspace's records, as list summaries (no candidates and no
+  // evidence are read). The filter always carries the expiry cutoff, so an expired
+  // record is never listed. The sort ends with the id, so the order is total and a
+  // page never repeats or skips a row.
+  async listPage(
+    workspaceId: WorkspaceId,
+    filter: ClassificationFilter,
+    window: { readonly limit: number; readonly offset: number },
+    tx?: Transaction,
+  ): Promise<ClassificationRow[]> {
+    const column = SORT_COLUMNS[filter.sort.field];
+    const rows = await executorOf(this.db, tx)
+      .select({ row: classifications, agentRunId: agentRuns.id })
+      .from(classifications)
+      .leftJoin(
+        agentRuns,
+        and(
+          eq(agentRuns.workspaceId, classifications.workspaceId),
+          eq(agentRuns.classificationId, classifications.id),
+        ),
+      )
+      .where(filterConditions(workspaceId, filter))
+      .orderBy(filter.sort.descending ? desc(column) : asc(column), asc(classifications.id))
+      .limit(window.limit)
+      .offset(window.offset);
+    return rows.map((found) => toClassificationRow(found.row, found.agentRunId, true));
+  }
+
+  // The number of records the same filter matches, for `total`.
+  async count(
+    workspaceId: WorkspaceId,
+    filter: ClassificationFilter,
+    tx?: Transaction,
+  ): Promise<number> {
+    const rows = await executorOf(this.db, tx)
+      .select({ total: count() })
+      .from(classifications)
+      .where(filterConditions(workspaceId, filter));
+    return rows[0]?.total ?? 0;
   }
 
   // Writes the result of a decision: the new state, the undo snapshot (null clears
