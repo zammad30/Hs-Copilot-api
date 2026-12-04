@@ -10,3 +10,13 @@ export type PlanId = (typeof PLAN_IDS)[number];
 export function findPlanId(value: string): PlanId | undefined {
   return PLAN_IDS.find((candidate) => candidate === value);
 }
+
+// For a row whose plan column has a CHECK: a value outside the list is a bug, not a
+// client problem, so it is a plain error (a 500).
+export function requirePlanId(value: string | undefined): PlanId {
+  const planId = value === undefined ? undefined : findPlanId(value);
+  if (planId === undefined) {
+    throw new Error("Unknown workspace or plan in the database");
+  }
+  return planId;
+}

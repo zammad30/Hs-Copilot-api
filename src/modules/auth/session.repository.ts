@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, eq, gt, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 import { ROLES } from "../../common/decorators/roles.decorator.js";
 import type { Role } from "../../common/decorators/roles.decorator.js";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
@@ -307,18 +307,22 @@ export class SessionRepository {
   // 1): it reads no tenant data, and the rows it removes could not be used
   // anyway. Rows that another statement holds are skipped, so it never waits.
   async deleteExpired(now: Date, limit: number): Promise<number> {
-    const expired = this.db
-      .select({ id: sessions.id })
-      .from(sessions)
-      .where(lte(sessions.expiresAt, now))
-      .orderBy(sessions.expiresAt)
-      .limit(limit)
-      .for("update", { skipLocked: true });
-    const deleted = await this.db
-      .delete(sessions)
-      .where(inArray(sessions.id, expired))
-      .returning({ id: sessions.id });
-    return deleted.length;
+    // The ids are picked once, as a materialized CTE, and then deleted. A plain
+    // `IN (select ... limit ... for update skip locked)` lets Postgres run the
+    // subquery again for each row, which can remove more rows than the limit (found
+    // in ClassificationRepository.deleteExpired).
+    const result = await this.db.execute<{ removed: number }>(sql`
+      with doomed as materialized (
+        select id from sessions
+        where expires_at <= ${now.toISOString()}::timestamptz
+        order by expires_at
+        limit ${limit}
+        for update skip locked
+      ), deleted as (
+        delete from sessions where id = any(array(select id from doomed)) returning id
+      )
+      select count(*)::int as removed from deleted`);
+    return result.rows[0]?.removed ?? 0;
   }
 
   // Sign-out. It also removes a session that has already expired.

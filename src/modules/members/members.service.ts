@@ -8,8 +8,7 @@ import type { AuthenticatedUser } from "../../common/http/request-user.js";
 import { IdGenerator } from "../../common/ids/id-generator.js";
 import { isUuidV4 } from "../../common/ids/uuid.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
-import { PLAN_IDS } from "../../common/plans/plan-id.js";
-import type { PlanId } from "../../common/plans/plan-id.js";
+import { requirePlanId } from "../../common/plans/plan-id.js";
 import { hashToken } from "../../common/tokens/opaque-token.js";
 import { TokenGenerator } from "../../common/tokens/token-generator.js";
 import { Clock } from "../../common/time/clock.js";
@@ -64,16 +63,6 @@ export interface InviteResult {
   readonly member: InviteResponse;
   // true: a new invite (201). false: the email already belonged to a member (200).
   readonly isCreated: boolean;
-}
-
-function toPlanId(value: string | undefined): PlanId {
-  const planId = PLAN_IDS.find((candidate) => candidate === value);
-  if (planId === undefined) {
-    // The workspace row of a signed-in session exists and its plan has a CHECK,
-    // so this is a bug, not a client problem (a plain error is a 500).
-    throw new Error("Unknown workspace or plan in the database");
-  }
-  return planId;
 }
 
 @Injectable()
@@ -133,7 +122,7 @@ export class MembersService {
     const workspaceId = actor.workspaceId;
 
     const result = await this.runner.run(async (tx) => {
-      const planId = toPlanId(await this.repository.lockWorkspacePlan(workspaceId, tx));
+      const planId = requirePlanId(await this.repository.lockWorkspacePlan(workspaceId, tx));
       const seatLimit = this.plans.get(planId).limits.seats;
 
       const checkSeat = async (): Promise<void> => {
