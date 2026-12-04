@@ -17,6 +17,7 @@ interface Setup {
   now?: Date;
   counts?: { classificationsUsed: number; batchUploadsUsed: number };
   seats?: number;
+  updated?: WorkspaceRow | undefined;
 }
 
 function harness(setup: Setup = {}) {
@@ -27,6 +28,7 @@ function harness(setup: Setup = {}) {
   const repository = {
     insert: vi.fn().mockResolvedValue(undefined),
     findById: vi.fn().mockResolvedValue(row),
+    update: vi.fn().mockResolvedValue(setup.updated ?? row),
   };
   const usage = {
     read: vi
@@ -82,6 +84,63 @@ describe("WorkspacesService", () => {
     await expect(
       h.service.createFree(WORKSPACE_ID, "A", NOW, openTransaction({} as Database)),
     ).rejects.toBe(failure);
+  });
+});
+
+describe("WorkspacesService.update", () => {
+  const RENAMED: WorkspaceRow = {
+    id: WORKSPACE_ID,
+    name: "New name",
+    defaultJurisdiction: "TR_GTIP",
+    plan: "solo",
+  };
+
+  it("writes once with the time of the clock and returns the same body as GET", async () => {
+    const h = harness({ updated: RENAMED, seats: 1 });
+
+    const result = await h.service.update(WORKSPACE_ID, {
+      name: "New name",
+      defaultJurisdiction: "TR_GTIP",
+    });
+
+    expect(h.repository.update).toHaveBeenCalledTimes(1);
+    expect(h.repository.update).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+      { name: "New name", defaultJurisdiction: "TR_GTIP" },
+      NOW,
+    );
+    expect(result).toMatchObject({
+      id: WORKSPACE_ID,
+      name: "New name",
+      defaultJurisdiction: "TR_GTIP",
+      plan: "solo",
+      usage: { periodEnd: "2026-04-01T00:00:00.000Z", seatsUsed: 1 },
+    });
+    expect(h.usage.read).toHaveBeenCalledWith(WORKSPACE_ID, "2026-03");
+  });
+
+  it("writes only the field that was sent", async () => {
+    const h = harness({ updated: RENAMED });
+    await h.service.update(WORKSPACE_ID, { name: "New name" });
+    expect(h.repository.update).toHaveBeenCalledWith(WORKSPACE_ID, { name: "New name" }, NOW);
+  });
+
+  it("writes nothing for an empty body and answers like GET", async () => {
+    const h = harness();
+
+    const result = await h.service.update(WORKSPACE_ID, {});
+
+    expect(h.repository.update).not.toHaveBeenCalled();
+    expect(h.repository.findById).toHaveBeenCalledWith(WORKSPACE_ID);
+    expect(result.name).toBe("Acme");
+  });
+
+  it("answers not_found when the row is gone, for a write and for an empty body", async () => {
+    const gone = harness({ updated: undefined, row: undefined });
+    for (const input of [{ name: "X" }, {}]) {
+      const error = await errorOf(gone.service.update(WORKSPACE_ID, input));
+      expect(error).toMatchObject({ status: 404, code: "not_found" });
+    }
   });
 });
 

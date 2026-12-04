@@ -13,8 +13,9 @@ import { periodKeyFor } from "./usage-period.js";
 import { UsageRepository } from "./usage.repository.js";
 import { buildWorkspaceView } from "./workspace-view.js";
 import { WorkspaceRepository } from "./workspaces.repository.js";
+import type { WorkspaceRow } from "./workspaces.repository.js";
 import { workspaceResponseSchema } from "./workspaces.schemas.js";
-import type { WorkspaceResponse } from "./workspaces.schemas.js";
+import type { UpdateWorkspaceInput, WorkspaceResponse } from "./workspaces.schemas.js";
 
 // A new workspace starts on the free plan with United States as the default
 // destination (contract, Auth and sessions).
@@ -79,6 +80,35 @@ export class WorkspacesService {
     if (row === undefined) {
       throw new AppError(404, "not_found", "Resource not found");
     }
+    return this.toView(workspaceId, row, now);
+  }
+
+  // PATCH /workspace. An empty body is a no-op that writes nothing, so updated_at
+  // stays and the answer is the same as GET. Otherwise one plain UPDATE of name,
+  // default_jurisdiction and updated_at with RETURNING, no transaction and no
+  // FOR UPDATE: an update of non-key columns takes FOR NO KEY UPDATE on the row,
+  // which queues with an invite and with the last-admin trigger but does not
+  // block the KEY SHARE that accept-invite takes (docs/architecture.md, section
+  // 4, rule 2). The plan and the id are never in the statement. The id comes
+  // from the session.
+  async update(workspaceId: WorkspaceId, input: UpdateWorkspaceInput): Promise<WorkspaceResponse> {
+    const now = this.clock.now();
+    const hasChange = input.name !== undefined || input.defaultJurisdiction !== undefined;
+    const row = hasChange
+      ? await this.repository.update(workspaceId, input, now)
+      : await this.repository.findById(workspaceId);
+    if (row === undefined) {
+      throw new AppError(404, "not_found", "Resource not found");
+    }
+    return this.toView(workspaceId, row, now);
+  }
+
+  // The same body for GET and PATCH. The plan decides which usage row counts.
+  private async toView(
+    workspaceId: WorkspaceId,
+    row: WorkspaceRow,
+    now: Date,
+  ): Promise<WorkspaceResponse> {
     const plan = toPlanId(row.plan);
     const limits = this.plans.get(plan).limits;
     const counts = await this.usage.read(

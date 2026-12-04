@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { JURISDICTIONS } from "../../common/jurisdictions/jurisdiction.js";
 import { PLAN_IDS } from "../../common/plans/plan-id.js";
+import { strictObject } from "../../common/pipes/strict-object.js";
+import { textSchema } from "../../common/pipes/text-schema.js";
 
 // The PlanLimits and PlanUsage of the contract. The limits schema is written out
 // here and not imported from the plans module (no deep imports between modules).
@@ -38,6 +40,16 @@ export const workspaceResponseSchema = z.strictObject({
   limits: workspaceLimitsSchema,
   usage: workspaceUsageSchema,
 });
+
+// Body of PATCH /workspace: a partial of name and default destination only. Any
+// other key (plan, id, workspaceId) is 422 "Unknown field". {} is allowed and
+// changes nothing (contract, Endpoints).
+export const updateWorkspaceSchema = strictObject({
+  name: textSchema({ max: 80 }).optional(),
+  defaultJurisdiction: z.enum(JURISDICTIONS).optional(),
+});
+
+export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceSchema>;
 
 export type WorkspaceResponse = z.infer<typeof workspaceResponseSchema>;
 export type WorkspaceLimits = z.infer<typeof workspaceLimitsSchema>;

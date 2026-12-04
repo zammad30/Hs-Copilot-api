@@ -33,7 +33,7 @@ One small task at a time. Never more than one module or one concern per task.
 | 1     | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | done                      |
 | 2     | Database, migrations, identity tables                                                              | done                      |
 | 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
-| 4     | Workspace endpoints, plan limits, usage, expiry                                                    |                           |
+| 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
 | 5     | Classifications, decisions, audit trail, review rules                                              |                           |
 | 6     | Batches and export                                                                                 |                           |
 | 7     | Tariff data ingestion, code and path validation                                                    |                           |
@@ -92,10 +92,10 @@ Each task is planned first. No new dependency is expected. The one new table is 
 
 | Task | Work                                                                                                                                                                                                                         |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4a   | Docs only: contract clarifications (still version 4), decisions (open items 9 and 11 closed), this table, the plan-switch row in `docs/deploy-checklist.md`                                                                  |
-| 4b   | `usage_counters` table and migration, `UsageRepository.read`, pure period helpers (period key, `periodEnd`), tests. No route                                                                                                |
-| 4c   | `MembersService.countSeats` and `GET /workspace` (limits and usage, any role)                                                                                                                                                |
-| 4d   | `PATCH /workspace` (admin only, empty body is a 200 no-op, no `FOR UPDATE` on `workspaces`) and three concurrency tests: PATCH vs invite, PATCH vs accept-invite, plan change by SQL vs invite                                |
+| 4a   | Docs only (done): contract clarifications (still version 4), decisions (open items 9 and 11 closed), this table, the plan-switch row in `docs/deploy-checklist.md`                                                                  |
+| 4b   | (done) `usage_counters` table and migration, `UsageRepository.read`, pure period helpers (period key, `periodEnd`), tests. No route                                                                                                |
+| 4c   | (done) `MembersService.countSeats` and `GET /workspace` (limits and usage, any role)                                                                                                                                                |
+| 4d   | (done, Phase 4 is done) `PATCH /workspace` (admin only, empty body is a 200 no-op, no `FOR UPDATE` on `workspaces`) and three concurrency tests: PATCH vs invite, PATCH vs accept-invite, plan change by SQL vs invite                                |
 
 Moved to Phase 5, where they get their first caller: `consume` (the atomic conditional `UPDATE` of a usage counter, with the creation of a classification) and the expiry helpers (`expiresAt`, the expiring window). The demo plan switch needs no task: it is a documented SQL row in the deploy checklist (decisions, 2026-12-04).
 

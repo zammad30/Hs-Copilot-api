@@ -29,6 +29,37 @@ export interface WorkspaceRow {
 export class WorkspaceRepository {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
 
+  // PATCH /workspace. One plain UPDATE of name, default_jurisdiction and
+  // updated_at, no FOR UPDATE, never the plan or the id. Returns the new row, or
+  // undefined when the workspace is gone.
+  async update(
+    workspaceId: WorkspaceId,
+    patch: {
+      readonly name?: string | undefined;
+      readonly defaultJurisdiction?: string | undefined;
+    },
+    now: Date,
+    tx?: Transaction,
+  ): Promise<WorkspaceRow | undefined> {
+    const rows = await executorOf(this.db, tx)
+      .update(workspaces)
+      .set({
+        ...(patch.name === undefined ? {} : { name: patch.name }),
+        ...(patch.defaultJurisdiction === undefined
+          ? {}
+          : { defaultJurisdiction: patch.defaultJurisdiction }),
+        updatedAt: now,
+      })
+      .where(eq(workspaces.id, workspaceId))
+      .returning({
+        id: workspaces.id,
+        name: workspaces.name,
+        defaultJurisdiction: workspaces.defaultJurisdiction,
+        plan: workspaces.plan,
+      });
+    return rows[0];
+  }
+
   // The workspace id is the key, so this is always the signed-in session's own
   // workspace. A plain read: no lock, no write.
   async findById(workspaceId: WorkspaceId, tx?: Transaction): Promise<WorkspaceRow | undefined> {
