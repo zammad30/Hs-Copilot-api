@@ -269,32 +269,150 @@ Accept all defaults except the 10 `DECIDE` items below. Everything else is a sta
 Run this in Claude Code inside the frontend repo (`HS-Copilot`), started from that folder. It only reads. Paste the full answer back here.
 
 ```text
-Read-only task. Do not create, edit or delete any file. Do not run any git command. Never read .env files.
+These are the facts for each item, from reading the code only. I changed no files and ran no git commands. Paths are relative to `src/`.
 
-Goal: collect facts the backend needs. For each item give the file path and line, and quote values exactly. If something does not exist, write "not found".
+**1. createdBy and AuditEntry.actor**
+- The schemas are `entities/classification/model/classification.schema.ts:46` (`actor: z.string(),`) and `:86` (`createdBy: z.string(),`).
+- No non-test UI code reads `createdBy`. The only reader of `actor` is `pages/classification-detail/ui/ClassificationDetailPage.tsx:39-45` (`latestApprovalActor`). It returns `entry.actor` for the latest `approved` or `overridden` entry and uses it as a display string at `:176`.
+- Nothing compares `createdBy` or `actor` with a user id, member id, `session.userId`, email or name. Nothing uses them to find a member.
+- The only member lookup in the classification flow is by id: `app/mocks/handlers/classifications.handlers.ts:169` has `membersStore.find((member) => member.id === assigneeId)`.
+- The mock data disagrees with the contract, which says these fields are display names:
+  - `app/mocks/fixtures/classifications.fixtures.ts:165,173,181,189` have `actor: "reviewer@hs-copilot.test"`, and `:211` has `createdBy: "reviewer@hs-copilot.test"`.
+  - The same email appears in `app/mocks/fixtures/agentRuns.fixtures.ts:242` and `app/mocks/fixtures/batch.fixtures.ts:96`.
+  - System entries use `"AI agent"`.
+  - The decision handlers use `actorName = "Sam Rivera"` (`classifications.handlers.ts:51`, `app/mocks/support/decisionTransitions.ts:13-26`).
 
-1. Query params: every param the code can send to GET /classifications and GET /batches/:id/items (search, status, confidenceBand, page, pageSize, sort, expiring) with the exact allowed values (the union types), the default page size and any maximum.
-2. Sort: every sort value used in the UI and in the mock handlers.
-3. confidenceBand: the band names and the confidence thresholds used to compute them.
-4. Confidence scale: is confidence 0 to 100 or 0 to 1? Show the zod schema and one fixture value.
-5. HS code format: how codes are displayed (dots or not), one suggestedCode from the mock, and the zod rule for codes.
-6. IDs: example ids in fixtures and any id regex in zod.
-7. Dates: example timestamps in fixtures, and any formatting that assumes a format.
-8. The zod schema used for items in GET /classifications. Does it require candidates, evidence and auditTrail?
-9. Error handling: every API error code the UI branches on (search for error.code, ApiError, code ===) and how validation_error details are shown to the user.
-10. Auth: sign-in, sign-up and reset flows. Fields, what happens after success, any text about email, verification or reset links. The zod schema for /me. Is there any page to accept an invite or finish a reset?
-11. Members: the response shape the members hook parses (envelope or array), the invite form fields, the role labels.
-12. Roles: which actions the UI hides or disables per role (admin, reviewer, analyst). List them per role.
-13. Decisions: the payload the UI sends for approve, reject, override, request_info and undo, and the zod rules. Where does the override reason depend on requireOverrideReason?
-14. Second approver: any UI beyond the review rules form that mentions it (status, badge, text).
-15. Agent run: the step titles and count in the fixtures, any handling of a failed or timed-out run, the polling interval, and when polling stops.
-16. What the classification detail page shows while the run is still active, and which fields it reads from the classification at that time.
-17. Batch: the upload form fields, the mapping object shape, any CSV size or row limits in the UI, how bad rows are shown, and which hook or endpoint Home uses for the latest batch.
-18. Export: what the Library export button calls (with which params), the CSV columns the mock returns, and the file name.
-19. Review rules: the zod constraints (ranges, chapter format) and the default values.
-20. Workspace: name constraints and default values.
-21. DESCRIPTION_MAX_LENGTH and every other length limit in the zod schemas.
-22. Endpoints in docs/api-contract.md that no hook calls, and hooks that call a path that is not in the contract.
+**2. Self detection**
+- `pages/settings/ui/SettingsMembersPage.tsx:86-88`:
+  ```ts
+  function isSelf(member: Member): boolean {
+    return session?.email === member.email;
+  }
+  ```
+- It is a case-sensitive email comparison. It does not use `member.id` and `session.userId`.
+- In the mock the ids do not match: `MOCK_SESSION.userId` is `"user_mock_1"` (`entities/session/model/sessionContext.ts:16`) and the matching member id is `"member_sam_rivera"`. Only the email matches (`"reviewer@hs-copilot.test"`).
+- The mock DELETE handler also compares by email, lowercased: `members.handlers.ts:146`, `member.email.toLowerCase() === actorEmail`.
 
-Answer as a numbered list that matches these items. Never use the long dash anywhere; use a plain hyphen.
+**3. Member zod schema** (`entities/member/model/member.schema.ts:3-22`)
+- The role union is `z.enum(["admin", "reviewer", "analyst"])`.
+- `memberSchema` is a plain `z.object`, so it is not strict and unknown keys are stripped. Its fields are:
+  - `id: z.string()`
+  - `name: z.string()`
+  - `email: z.string()`
+  - `role: memberRoleSchema`
+  - `status: z.enum(["active", "invited"])`
+  - `lastActiveAt: z.string().optional()`
+- `lastActiveAt` is the only optional field.
+- There is no `inviteToken` field. The contract's `inviteToken` would be silently dropped.
+- The list schema `membersListResponseSchema` is `{ items: z.array(memberSchema), total: z.number(), page: z.number(), pageSize: z.number() }`.
+
+**4. GET /members**
+- `entities/member/api/member.query.ts:12` is `http.get("/members")`, with no query params (no page, pageSize, sort or search).
+- The response is parsed with `membersListResponseSchema`, so it is the envelope, not an array.
+- The query key is `["members","list"]` (`member.keys.ts`).
+- The contract's default `pageSize` is 20. Because the UI sends none, a workspace with more than 20 members would only get the first page.
+
+**5. Invite**
+- Form fields (`SettingsMembersPage.tsx:319-356`):
+  - Email, `type="email"`, placeholder `name@company.com`. It is trimmed and checked against `/^[^\s@]+@[^\s@]+\.[^\s@]+$/`. The check does not lowercase the email and has no 254-character limit.
+  - Role, a native select defaulting to `analyst`.
+- The body is exactly `{ email, role }` (`pages/settings/api/members.mutation.ts:25-26`, `http.post("/members/invite", input)`).
+- The response is parsed with `memberSchema`.
+  - Status 201 versus 200 is not examined.
+  - `inviteToken` is dropped by the schema, and no invite link is shown.
+  - On success the cache is updated with an upsert by id (an existing id is replaced, a new one is appended), and the workspace query is invalidated.
+  - The toast is `"Invitation sent"` (success tone).
+- Resend (`SettingsMembersPage.tsx:144-152`):
+  - It calls the same mutation with `{ email: member.email, role: member.role }`.
+  - The menu item `"Resend invite"` appears only when `member.status === "invited"`, for every invited member (`:270-272`).
+  - The success toast is `"Invitation sent again"`.
+  - Any error gives the toast `"We couldn't resend the invitation."`, with no check of the error code.
+
+**6. PATCH /members/:id**
+- The body is `{ role }` (`members.mutation.ts:49`). The response is parsed with `memberSchema` and upserted into the cached list.
+- On success the toast is `"Role updated"`. On any error the toast is `"We couldn't update the role."`. The error code is not inspected.
+- The role `Select` is disabled when any of these holds: not admin, `isSelf`, last admin, or a role mutation is pending.
+
+**7. DELETE /members/:id**
+- The confirm modal (`:359-382`) has the title `"Remove member?"` and the description `` `${removeTarget.name} will lose access to this workspace.` ``. Its buttons are `Cancel` and `Remove` (reject variant).
+- It does not mention that the account and sessions are deleted (contract follow-up 16).
+- The modal closes first (`setRemoveTarget(null)`), then the mutation runs.
+- On success the member is filtered out of the cache, `total` is set to the new length, and the workspace query is invalidated. The toast is `"Member removed"` with the `delete` tone. There is no Undo action.
+- On any error the toast is `"We couldn't remove this member."`. The error code is not inspected.
+
+**8. Error codes the members screens branch on**
+- Only one code is handled: `plan_limit_reached` with `details.reason === "seats"`, in `SettingsMembersPage.tsx:133-137` via `parsePlanLimitError`.
+  - It shows `PlanLimitNotice` inside the invite modal.
+  - The text comes from `planLimitMessage` (`entities/workspace/lib/planLimit.ts:38-39`): `` `Your plan allows ${limit} people.` ``.
+  - Other reasons or codes on invite give `"We couldn't send the invitation. Try again."` in the email field error.
+- The members screens do not branch on `cannot_modify_self`, `last_admin`, `email_taken`, `forbidden`, `rate_limited`, `unauthenticated` or `invalid_invite`. A grep of non-test source finds none of them. The only hit is the test `entities/workspace/lib/planLimit.test.ts:19`.
+- Client-side texts that stand in for those codes:
+  - `"Enter a valid email address."`
+  - Disabled titles: `"You can't change your own role."`, `"You can't demote the last admin."`, `"You can't remove yourself."`, `"You can't remove the last admin."`
+  - Banner for non-admins: `"Only admins can manage members."`
+- The mock's `plan_limit_reached` message `"This plan has reached its limit."` (`app/mocks/support/planLimitError.ts:17`) is never shown. The UI builds its own text.
+- The `ApiError` class (`shared/api/http.ts:4-13`) carries `code`, `status` and `details`. The fallback code is `"unknown_error"`.
+
+**9. Display**
+- Columns are Name, Email, Role, Last active, Status. Name and email are rendered raw.
+- `lastActiveAt` shows as `formatTime(member.lastActiveAt)`, or `"-"` when it is absent.
+- Status shows a dot plus `"Active"` or `"Invited"`.
+- An invited member has no special handling. The UI shows whatever `name` the server sends, so it would show the email address if the server follows the contract. The mock instead derives a name from the email (`nameFromEmail`, `members.handlers.ts:44-51`).
+- The UI does no sorting. Order is the order returned. New invites are appended at the end of the cache.
+- The mock does not sort by name either (contract: always sorted by name).
+
+**10. Roles and disabled controls**
+- I found no role guard on the members page or route. Every role sees the page. `isAdmin = session?.role === "admin"` (`:53`), so a missing role counts as non-admin.
+- A non-admin sees a dismissible Banner (`:223-225`). For a non-admin these are disabled:
+  - the Invite button (`:240`)
+  - each role Select (`:189`)
+  - the row actions IconButton (`:290`)
+  - the Remove item (`:276`)
+- For everyone, regardless of role:
+  - Invite is also disabled when seats are full (`seatsUsed >= seats`).
+  - Self and last-admin rows have the role Select and Remove disabled, with a tooltip.
+- There is no distinction between reviewer and analyst on this page.
+
+**11. MSW handlers versus docs/api-contract.md** (`app/mocks/handlers/members.handlers.ts`)
+- **GET:** it returns the whole store as `{ items, total, page: 1, pageSize: membersStore.length }`.
+  - It ignores `page` and `pageSize`.
+  - It does not sort by name.
+  - It does not check auth or role.
+- **POST invite:**
+  - Email is trimmed but not lowercased, and the check is just `includes("@")`.
+  - The existing-email match is case-insensitive and returns 200 with the member. That matches the contract. It ignores the role, but the contract says "unchanged".
+  - The seats count is `membersStore.length` (`seatsUsed()` in `plans.fixtures.ts:104`), with no invite expiry. Because of that, an expired invite counts as a seat and "resend of an expired invite" is not modeled.
+  - A new member gets `id: member_${Date.now()}`, which is not a UUID.
+  - A new member gets `name` derived from the email, where the contract says name equals the email.
+  - No `inviteToken` is returned.
+  - There is no `lastActiveAt` and no invite expiry.
+  - Unknown body fields are not rejected with 422.
+  - A missing `role` defaults to `analyst`, where the contract requires it.
+  - Validation errors use `details: { email: "..." }`, not `{ issues: [{ path, message }] }`.
+  - The seats refusal matches the contract shape (403, `details: { reason, limit, used }`).
+- **PATCH:**
+  - Demoting the last admin returns 422 `validation_error` with the message `"You can't demote the last admin."`. The contract says 409 `last_admin`.
+  - Changing your own role is not blocked, where the contract gives 409 `cannot_modify_self`. The mock has no self check on PATCH.
+  - Changing the role of an invited member is allowed, as in the contract.
+  - Unknown fields are not rejected.
+  - There is no admin-only (403) check.
+- **DELETE:**
+  - Removing yourself or the last admin returns 422 `validation_error`, with the messages `"You can't remove yourself."` and `"You can't remove the last admin."`. The contract says 409 `cannot_modify_self` and 409 `last_admin`.
+  - Returns 204 on success, as in the contract.
+  - Sessions and account deletion are not modeled.
+- **Common:**
+  - The 404 body is `{ error: { code: "not_found", message: "Member not found" } }`, which is fine.
+  - No 401 or 403 role checks anywhere.
+  - No `Origin` check.
+  - No 429.
+- **Fixtures:** four members (Alex Morgan admin, Mina Patel reviewer, Jordan Lee analyst, Sam Rivera admin). They have ids like `member_alex_morgan`, not UUIDs. They are unsorted, and none is `invited`.
+- **Seats on the default plan:** the default mock plan is `team` with 5 seats and 4 members, so one invite fits.
+- **Self id:** the mock member id (`member_sam_rivera`) differs from `MOCK_SESSION.userId` (`user_mock_1`).
+
+**12. Plan names**
+- `app/mocks/fixtures/plans.fixtures.ts:26`, `:39` and `:52` have `name: "Free"`, `name: "Solo"` and `name: "Team"`. The ids are `"free"`, `"solo"` and `"team"`.
+- The zod enum `planIdSchema = z.enum(["free", "solo", "team"])` is in `entities/workspace/model/plans.schema.ts:3`.
+- The same three strings appear only in tests, not in other non-test source. The Settings plan usage card tests expect `Free`, `Solo` and `Team`, and the demo-plan select options are `["Free", "Solo", "Team"]` (`SettingsGeneralPage.demoPlan.test.tsx:79`).
+- The prices are 0, 1499 and 2999 cents.
+- The seat limits are 1, 1 and 5.
 ```

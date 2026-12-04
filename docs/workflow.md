@@ -35,7 +35,7 @@ One small task at a time. Never more than one module or one concern per task.
 | 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
 | 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
 | 5     | Classifications, decisions, audit trail, review rules                                              | done                      |
-| 6     | Batches and export                                                                                 |                           |
+| 6     | Batches and export                                                                                 | 6a and 6b done            |
 | 7     | Tariff data ingestion, code and path validation                                                    |                           |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
 | 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
@@ -110,6 +110,16 @@ Each task is planned first. No new dependency is expected. One migration (`class
 | 5c   | (done) `POST /classifications`, `GET /classifications/:id`, `GET /agent-runs/:id`, consume in the creation transaction, `plan_limit_reached`, cleanup of expired records after write requests                                                            |
 | 5d   | (done) `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
 | 5e   | (done, Phase 5 is done) `POST /classifications/:id/decision` (reviewer and admin, one transaction with the row lock) with three concurrency tests, the seed extension (8 sample classifications as a second step that also tops up a seeded database), docs closing Phase 5                                                                                               |
+
+### Phase 6 tasks
+
+Each task is planned first. No new dependency. One migration (`0006_batches`) comes in 6a, generated with drizzle-kit, no custom SQL.
+
+| Task | Work                                                                                                                                                                                                                                                                                                  |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 6a   | (done) Migration (`batches`, `classifications.batch_id` and `batch_row`), `UsageService.assertBatchUploadAllowed` and `consumeBatch` with race tests, the pure CSV parser and mapping checks, the multipart plumbing, `POST /batches` (batch, placeholder records, not-started runs, usage last), `GET /batches/:id`, `GET /batches/:id/items` |
+| 6b   | (done) `BatchProcessor` and the after-response kicks (upload, resume, GET), pause, resume, bulk approve, the failed count for a pending row that is deleted or expires, the cleanup of empty batches, the concurrency tests                                                                          |
+| 6c   | `GET /export/classifications` (CSV writer, formula guard, chunked stream, truncation header, CORS exposed headers), the two Phase 5 tidy items (`SessionRepository.deleteExpired` limit, shared `toPlanId`), docs closing Phase 6                                                                      |
 
 Phase 5 tidy (leftovers found while building, not fixed yet, each its own small task):
 
