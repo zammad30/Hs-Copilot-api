@@ -88,6 +88,14 @@ export class MembersService {
     private readonly plans: PlanCatalog,
   ) {}
 
+  // The one seat definition: active members plus invites that have not expired
+  // (contract, Usage rules). The invite seat check and the seatsUsed of
+  // GET /workspace both call this, so the two cannot disagree. `now` is passed in
+  // so the caller's clock decides what has expired.
+  countSeats(workspaceId: WorkspaceId, now: Date, tx?: Transaction): Promise<number> {
+    return this.repository.countSeats(workspaceId, now, tx);
+  }
+
   // POST /members/invite. The token, its hash, the id and the times are made
   // before the transaction, so nothing slow runs while it holds a connection. The
   // raw token goes only into the response, a repository gets the hash. In one
@@ -113,7 +121,7 @@ export class MembersService {
       const seatLimit = this.plans.get(planId).limits.seats;
 
       const checkSeat = async (): Promise<void> => {
-        const used = await this.repository.countSeats(workspaceId, now, tx);
+        const used = await this.countSeats(workspaceId, now, tx);
         if (used >= seatLimit) {
           throw new PlanLimitReachedError("seats", seatLimit, used);
         }

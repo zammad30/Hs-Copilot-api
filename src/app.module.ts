@@ -6,6 +6,7 @@ import { MembersModule } from "./modules/members/members.module.js";
 import { OnboardingModule } from "./modules/onboarding/onboarding.module.js";
 import { PlansModule } from "./modules/plans/plans.module.js";
 import { RateLimitModule } from "./modules/rate-limit/rate-limit.module.js";
+import { WorkspacesModule } from "./modules/workspaces/workspaces.module.js";
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { RateLimitModule } from "./modules/rate-limit/rate-limit.module.js";
     MeModule,
     MembersModule,
     PlansModule,
+    WorkspacesModule,
     OnboardingModule,
   ],
 })

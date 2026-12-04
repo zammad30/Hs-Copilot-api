@@ -283,3 +283,25 @@ describe("MembersService.invite", () => {
     await expect(h.service.invite(ACTOR, INPUT)).rejects.toBe(failure);
   });
 });
+
+describe("MembersService.countSeats", () => {
+  it("is the repository's seat count, for the given workspace, time and transaction", async () => {
+    const h = harness({ seats: 3 });
+
+    expect(await h.service.countSeats(WORKSPACE_ID, NOW)).toBe(3);
+    expect(h.repository.countSeats).toHaveBeenLastCalledWith(WORKSPACE_ID, NOW, undefined);
+
+    await h.service.countSeats(WORKSPACE_ID, NOW, h.tx);
+    expect(h.repository.countSeats).toHaveBeenLastCalledWith(WORKSPACE_ID, NOW, h.tx);
+  });
+
+  it("is the one definition: the invite seat check calls it", async () => {
+    const h = harness({ plan: "team", seats: 5 });
+    const spy = vi.spyOn(h.service, "countSeats");
+
+    await expect(h.service.invite(ACTOR, INPUT)).rejects.toBeInstanceOf(PlanLimitReachedError);
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith(WORKSPACE_ID, NOW, h.tx);
+  });
+});
