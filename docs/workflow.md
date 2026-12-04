@@ -34,7 +34,7 @@ One small task at a time. Never more than one module or one concern per task.
 | 2     | Database, migrations, identity tables                                                              | done                      |
 | 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
 | 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
-| 5     | Classifications, decisions, audit trail, review rules                                              |                           |
+| 5     | Classifications, decisions, audit trail, review rules                                              | done                      |
 | 6     | Batches and export                                                                                 |                           |
 | 7     | Tariff data ingestion, code and path validation                                                    |                           |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
@@ -109,13 +109,14 @@ Each task is planned first. No new dependency is expected. One migration (`class
 | 5b   | (done) Foundation, no route: migration (`classifications`, `classification_audit_entries`, `agent_runs`), `src/common/hs-code`, expiry helpers, pure decision rules, usage consume with race tests, sample `tariff` module, stub `ClassificationEngine`, repositories |
 | 5c   | (done) `POST /classifications`, `GET /classifications/:id`, `GET /agent-runs/:id`, consume in the creation transaction, `plan_limit_reached`, cleanup of expired records after write requests                                                            |
 | 5d   | (done) `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
-| 5e   | `POST /classifications/:id/decision` with the concurrency tests, the seed extension (sample classifications as a second step), docs closing Phase 5                                                                                               |
+| 5e   | (done, Phase 5 is done) `POST /classifications/:id/decision` (reviewer and admin, one transaction with the row lock) with three concurrency tests, the seed extension (8 sample classifications as a second step that also tops up a seeded database), docs closing Phase 5                                                                                               |
 
 Phase 5 tidy (leftovers found while building, not fixed yet, each its own small task):
 
 - `SessionRepository.deleteExpired` uses `IN (select ... limit ... for update skip locked)` and may delete more rows than its limit, like the bug found and fixed in `ClassificationRepository.deleteExpired` (the test that found it is in `test/classifications-repository.e2e-spec.ts`).
 - `members.service.ts` and `workspaces.service.ts` still have private copies of the plan id lookup (`toPlanId`). `findPlanId` in `src/common/plans/plan-id.ts` (used by `UsageService`) is the shared one.
 - The cleanup of expired classifications has one timestamp per process, so a busy process cleans one workspace per minute. Reads hide expired records anyway. A timestamp per workspace is the change if that is ever too slow.
+- The seed top up of the sample classifications (task 5e) counts the workspace's classifications and writes in separate steps with no lock, so two `db:seed` runs at the same moment could both write the samples. It is a manual command. A lock on the workspace row would close it if it ever matters.
 
 Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 

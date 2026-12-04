@@ -90,7 +90,7 @@ Applies to `GET /classifications`, `GET /batches/:id/items` and `GET /members`.
 - `page` starts at 1 (default 1). `pageSize` default 20, maximum 500. A page past the end returns `items: []` with the real `total`. A value that is not a positive integer, or is over the maximum, gives 422.
 - `sort=<field>` is ascending and `sort=-<field>` is descending, one field only. Fields: `updatedAt`, `createdAt`, `confidence`. Default `-updatedAt`. Ties break by `id`. An unknown field gives 422. `GET /members` is always sorted by name and has no `sort`: by the lowercased display name in byte order (a name that starts with an accented letter sorts after `z`), ties by `id`.
 - `status` takes the four status values, comma-separated. `search` (max 200 characters) is a case-insensitive "contains" on description, suggested code and final code. A term made only of digits, dots, spaces and hyphens also matches the stored code with separators ignored (`8518.30` finds `8518.30.0000`), as well as the description. `expiring` is `true` or `false`, and `expiring=false` means no filter.
-- An empty value (`status=`) means no filter. An invalid enum value gives 422.
+- An empty value (`status=`) means no filter. An invalid enum value gives 422. A bad value inside the comma-separated `status` list reports its issue `path` as `status.N`, where N is the position of that value in the list, counted from 0 (`status=approved,done` gives `status.1`).
 - List items of `GET /classifications` and `GET /batches/:id/items` use the `Classification` shape as a summary: `candidates`, `evidence` and `auditTrail` are empty arrays and `path` is omitted. Use `GET /classifications/:id` for the full record.
 
 ## Types (zod schemas are the source; these are the shapes)
