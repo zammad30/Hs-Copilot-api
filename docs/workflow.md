@@ -86,6 +86,19 @@ Each task is planned first. No new dependency is expected in Phase 3. The one ne
 | 3l-2 | `POST /auth/accept-invite` (done, 3l is done): token-keyed lookup, unlocked pre-check before hashing, member row lock, `email_taken` rollback, concurrency tests                                                               |
 | 3m   | Seed script (done, Phase 3 is done): `npm run db:seed`, demo workspace with 4 active members and 1 invited, run by hand against Neon with the direct URL                                                                      |
 
+### Phase 4 tasks
+
+Each task is planned first. No new dependency is expected. The one new table is `usage_counters` (task 4b, one migration generated with drizzle-kit, no custom SQL).
+
+| Task | Work                                                                                                                                                                                                                         |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4a   | Docs only: contract clarifications (still version 4), decisions (open items 9 and 11 closed), this table, the plan-switch row in `docs/deploy-checklist.md`                                                                  |
+| 4b   | `usage_counters` table and migration, `UsageRepository.read`, pure period helpers (period key, `periodEnd`), tests. No route                                                                                                |
+| 4c   | `MembersService.countSeats` and `GET /workspace` (limits and usage, any role)                                                                                                                                                |
+| 4d   | `PATCH /workspace` (admin only, empty body is a 200 no-op, no `FOR UPDATE` on `workspaces`) and three concurrency tests: PATCH vs invite, PATCH vs accept-invite, plan change by SQL vs invite                                |
+
+Moved to Phase 5, where they get their first caller: `consume` (the atomic conditional `UPDATE` of a usage counter, with the creation of a classification) and the expiry helpers (`expiresAt`, the expiring window). The demo plan switch needs no task: it is a documented SQL row in the deploy checklist (decisions, 2026-12-04).
+
 Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 
 ## Git (I do all of it)
