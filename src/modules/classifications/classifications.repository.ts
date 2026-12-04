@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, asc, count, desc, eq, gt, ilike, inArray, like, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, like, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   AUDIT_ACTIONS,
@@ -186,6 +186,17 @@ export interface ClassificationFilter {
     readonly field: "updatedAt" | "createdAt" | "confidence";
     readonly descending: boolean;
   };
+}
+
+// Where the next export chunk starts: the sort key (as text) and id of the last row.
+export interface ExportCursor {
+  readonly sortKey: string;
+  readonly id: string;
+}
+
+export interface ExportChunkRow {
+  readonly row: ClassificationRow;
+  readonly sortKey: string;
 }
 
 const SORT_COLUMNS = {
@@ -458,6 +469,44 @@ export class ClassificationRepository {
       .from(classifications)
       .where(filterConditions(workspaceId, filter));
     return rows[0]?.total ?? 0;
+  }
+
+  // One chunk of the export, in the order of the list, after the cursor (keyset
+  // paging, so a chunk costs the same however far the export is). The sort key of
+  // each row comes back as text and is cast back in the next query: a Date holds
+  // milliseconds and the column microseconds, so a Date cursor could skip rows.
+  // Summaries only (no jsonb is read). The filter carries the expiry cutoff.
+  async listExportChunk(
+    workspaceId: WorkspaceId,
+    filter: ClassificationFilter,
+    after: ExportCursor | undefined,
+    limit: number,
+    tx?: Transaction,
+  ): Promise<ExportChunkRow[]> {
+    const column = SORT_COLUMNS[filter.sort.field];
+    const conditions = [filterConditions(workspaceId, filter)];
+    if (after !== undefined) {
+      const key =
+        filter.sort.field === "confidence"
+          ? sql`${after.sortKey}::numeric`
+          : sql`${after.sortKey}::timestamptz`;
+      conditions.push(
+        or(
+          filter.sort.descending ? lt(column, key) : gt(column, key),
+          and(eq(column, key), gt(classifications.id, after.id)),
+        ),
+      );
+    }
+    const rows = await executorOf(this.db, tx)
+      .select({ row: classifications, sortKey: sql<string>`${column}::text` })
+      .from(classifications)
+      .where(and(...conditions))
+      .orderBy(filter.sort.descending ? desc(column) : asc(column), asc(classifications.id))
+      .limit(limit);
+    return rows.map((found) => ({
+      row: toClassificationRow(found.row, null, true),
+      sortKey: found.sortKey,
+    }));
   }
 
   // Writes the result of a decision: the new state, the undo snapshot (null clears

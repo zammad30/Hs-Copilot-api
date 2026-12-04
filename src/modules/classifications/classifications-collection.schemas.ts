@@ -53,3 +53,15 @@ export const listClassificationsQuerySchema = z.object({
 });
 
 export type ListClassificationsQuery = z.infer<typeof listClassificationsQuerySchema>;
+
+// GET /export/classifications takes the list filters and the sort, never a page
+// (contract, Export). A `page` or `pageSize` sent anyway is an unknown query
+// parameter and is ignored.
+export const exportClassificationsQuerySchema = z.object({
+  sort: sortSchema,
+  status: statusSchema,
+  search: searchSchema,
+  expiring: expiringSchema,
+});
+
+export type ExportClassificationsQuery = z.infer<typeof exportClassificationsQuerySchema>;

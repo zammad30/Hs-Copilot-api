@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { AuthModule } from "./modules/auth/auth.module.js";
 import { BatchesModule } from "./modules/batches/batches.module.js";
 import { ClassificationsModule } from "./modules/classifications/classifications.module.js";
+import { ExportModule } from "./modules/export/export.module.js";
 import { HealthModule } from "./modules/health/health.module.js";
 import { MeModule } from "./modules/me/me.module.js";
 import { MembersModule } from "./modules/members/members.module.js";
@@ -23,6 +24,7 @@ import { WorkspacesModule } from "./modules/workspaces/workspaces.module.js";
     ReviewRulesModule,
     ClassificationsModule,
     BatchesModule,
+    ExportModule,
     OnboardingModule,
   ],
 })
