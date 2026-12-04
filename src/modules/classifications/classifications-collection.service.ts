@@ -41,6 +41,9 @@ export class ClassificationsCollectionService {
   async list(
     user: AuthenticatedUser,
     query: ListClassificationsQuery,
+    // Only the rows of this batch (GET /batches/:id/items). The caller has already
+    // checked that the batch exists in the workspace.
+    batchId?: string,
   ): Promise<ClassificationListResponse> {
     const now = this.clock.now();
     const { limits } = await this.workspaces.getPlanLimits(user.workspaceId);
@@ -48,6 +51,7 @@ export class ClassificationsCollectionService {
     const search = query.search === undefined ? undefined : buildSearchTerms(query.search);
     const filter: ClassificationFilter = {
       createdAfter: expiryCutoff(now, retentionDays),
+      ...(batchId === undefined ? {} : { batchId }),
       ...(query.expiring ? { expiringUntil: expiringRange(now, retentionDays).expiringUntil } : {}),
       ...(query.status === undefined ? {} : { statuses: query.status }),
       ...(search === undefined ? {} : search),

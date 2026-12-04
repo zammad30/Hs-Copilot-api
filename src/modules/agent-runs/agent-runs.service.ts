@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import type { AgentRunStep } from "../../common/classification/classification-constants.js";
 import { isExpired } from "../../common/classification/classification-expiry.js";
 import { AppError } from "../../common/errors/app-error.js";
 import { isUuidV4 } from "../../common/ids/uuid.js";
@@ -24,6 +25,24 @@ export class AgentRunsService {
   // transaction, so a run never exists without its classification.
   async recordRun(workspaceId: WorkspaceId, run: NewAgentRun, tx: Transaction): Promise<void> {
     await this.repository.insert(workspaceId, run, tx);
+  }
+
+  async completeRun(
+    workspaceId: WorkspaceId,
+    classificationId: string,
+    steps: readonly AgentRunStep[],
+    now: Date,
+    tx: Transaction,
+  ): Promise<void> {
+    await this.repository.completeByClassification(workspaceId, classificationId, steps, now, tx);
+  }
+
+  async recordRuns(
+    workspaceId: WorkspaceId,
+    runs: readonly NewAgentRun[],
+    tx: Transaction,
+  ): Promise<void> {
+    await this.repository.insertMany(workspaceId, runs, tx);
   }
 
   // GET /agent-runs/:id, a pure read (contract, Agent runs). A run can be read as
