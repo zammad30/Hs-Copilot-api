@@ -33,8 +33,8 @@ One small task at a time. Never more than one module or one concern per task.
 | 1     | Foundation: CLAUDE.md, docs, commands, tooling, health, prefix, CORS, error filter, env validation | done                      |
 | 2     | Database, migrations, identity tables                                                              | done                      |
 | 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
-| 4     | Workspace endpoints, plan limits, usage, expiry                                                    |                           |
-| 5     | Classifications, decisions, audit trail, review rules                                              |                           |
+| 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
+| 5     | Classifications, decisions, audit trail, review rules                                              | done                      |
 | 6     | Batches and export                                                                                 |                           |
 | 7     | Tariff data ingestion, code and path validation                                                    |                           |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
@@ -85,6 +85,38 @@ Each task is planned first. No new dependency is expected in Phase 3. The one ne
 | 3l-1 | Shared session response helper (done): `attachSession` in `src/common/http`, used by sign-in and sign-up, no behavior change                                                                                                   |
 | 3l-2 | `POST /auth/accept-invite` (done, 3l is done): token-keyed lookup, unlocked pre-check before hashing, member row lock, `email_taken` rollback, concurrency tests                                                               |
 | 3m   | Seed script (done, Phase 3 is done): `npm run db:seed`, demo workspace with 4 active members and 1 invited, run by hand against Neon with the direct URL                                                                      |
+
+### Phase 4 tasks
+
+Each task is planned first. No new dependency is expected. The one new table is `usage_counters` (task 4b, one migration generated with drizzle-kit, no custom SQL).
+
+| Task | Work                                                                                                                                                                                                                         |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4a   | Docs only (done): contract clarifications (still version 4), decisions (open items 9 and 11 closed), this table, the plan-switch row in `docs/deploy-checklist.md`                                                                  |
+| 4b   | (done) `usage_counters` table and migration, `UsageRepository.read`, pure period helpers (period key, `periodEnd`), tests. No route                                                                                                |
+| 4c   | (done) `MembersService.countSeats` and `GET /workspace` (limits and usage, any role)                                                                                                                                                |
+| 4d   | (done, Phase 4 is done) `PATCH /workspace` (admin only, empty body is a 200 no-op, no `FOR UPDATE` on `workspaces`) and three concurrency tests: PATCH vs invite, PATCH vs accept-invite, plan change by SQL vs invite                                |
+
+Moved to Phase 5, where they get their first caller: `consume` (the atomic conditional `UPDATE` of a usage counter, with the creation of a classification) and the expiry helpers (`expiresAt`, the expiring window). The demo plan switch needs no task: it is a documented SQL row in the deploy checklist (decisions, 2026-12-04).
+
+### Phase 5 tasks
+
+Each task is planned first. No new dependency is expected. One migration (`classifications`) comes in 5b, with no custom SQL. Stub data stays `isSample: true` until Phase 7 and Phase 8.
+
+| Task | Work                                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5a   | (done) Contract clarifications (still version 4), decisions, this table, `GET` and `PUT /review-rules`, `WorkspacesService.getPlanLimits`, the edge `review-rules` to `workspaces`                                                                       |
+| 5b   | (done) Foundation, no route: migration (`classifications`, `classification_audit_entries`, `agent_runs`), `src/common/hs-code`, expiry helpers, pure decision rules, usage consume with race tests, sample `tariff` module, stub `ClassificationEngine`, repositories |
+| 5c   | (done) `POST /classifications`, `GET /classifications/:id`, `GET /agent-runs/:id`, consume in the creation transaction, `plan_limit_reached`, cleanup of expired records after write requests                                                            |
+| 5d   | (done) `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
+| 5e   | (done, Phase 5 is done) `POST /classifications/:id/decision` (reviewer and admin, one transaction with the row lock) with three concurrency tests, the seed extension (8 sample classifications as a second step that also tops up a seeded database), docs closing Phase 5                                                                                               |
+
+Phase 5 tidy (leftovers found while building, not fixed yet, each its own small task):
+
+- `SessionRepository.deleteExpired` uses `IN (select ... limit ... for update skip locked)` and may delete more rows than its limit, like the bug found and fixed in `ClassificationRepository.deleteExpired` (the test that found it is in `test/classifications-repository.e2e-spec.ts`).
+- `members.service.ts` and `workspaces.service.ts` still have private copies of the plan id lookup (`toPlanId`). `findPlanId` in `src/common/plans/plan-id.ts` (used by `UsageService`) is the shared one.
+- The cleanup of expired classifications has one timestamp per process, so a busy process cleans one workspace per minute. Reads hide expired records anyway. A timestamp per workspace is the change if that is ever too slow.
+- The seed top up of the sample classifications (task 5e) counts the workspace's classifications and writes in separate steps with no lock, so two `db:seed` runs at the same moment could both write the samples. It is a manual command. A lock on the workspace row would close it if it ever matters.
 
 Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 

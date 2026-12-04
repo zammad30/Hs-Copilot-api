@@ -1,14 +1,17 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { eq, inArray } from "drizzle-orm";
+import { count, eq, inArray } from "drizzle-orm";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
 import { DATABASE } from "../../database/database.tokens.js";
 import type { Database } from "../../database/database.tokens.js";
+import { classificationAuditEntries } from "../../database/schema/classification-audit-entries.table.js";
+import { classifications } from "../../database/schema/classifications.table.js";
 import { members } from "../../database/schema/members.table.js";
 import { users } from "../../database/schema/users.table.js";
 import { workspaces } from "../../database/schema/workspaces.table.js";
 import { executorOf } from "../../database/transaction.js";
 import type { Transaction } from "../../database/transaction.js";
 import type { SeedMemberRow, SeedUserRow, SeedWorkspaceRow } from "./seed.plan.js";
+import type { SeedAuditEntryRow, SeedClassificationRow } from "./seed.samples.js";
 import type { FoundDemoData } from "./seed.state.js";
 
 function toStatus(value: string): "active" | "invited" {
@@ -26,7 +29,11 @@ function toStatus(value: string): "active" | "invited" {
 // it asks whether the demo emails exist in ANY workspace (users.email is unique
 // across all of them), and it returns only emails, statuses, workspace ids and
 // the workspace name, never a password hash or a token hash. The default review
-// rules are written by ReviewRulesService, not here. Used by the seed only.
+// rules are written by ReviewRulesService, not here. Since task 5e it also writes
+// the sample classifications and their audit entries of the demo workspace (the
+// run rows go through AgentRunsService and the usage counters through
+// UsageService), and counts the classifications of the demo workspace to decide
+// whether the samples are needed. Used by the seed only.
 @Injectable()
 export class SeedRepository {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
@@ -100,6 +107,68 @@ export class SeedRepository {
       passwordHash: user.passwordHash,
       createdAt: user.createdAt,
       updatedAt: user.createdAt,
+    });
+  }
+
+  async countClassifications(workspaceId: WorkspaceId, tx?: Transaction): Promise<number> {
+    const rows = await executorOf(this.db, tx)
+      .select({ total: count() })
+      .from(classifications)
+      .where(eq(classifications.workspaceId, workspaceId));
+    return rows[0]?.total ?? 0;
+  }
+
+  // Digits-only codes and a numeric(4,1) confidence, like the production insert.
+  // The undo snapshot columns are all or nothing (a CHECK).
+  async insertClassification(
+    workspaceId: WorkspaceId,
+    row: SeedClassificationRow,
+    tx?: Transaction,
+  ): Promise<void> {
+    const { snapshot } = row;
+    await executorOf(this.db, tx)
+      .insert(classifications)
+      .values({
+        id: row.id,
+        workspaceId,
+        description: row.description,
+        material: row.material,
+        intendedUse: row.intendedUse,
+        origin: row.origin,
+        jurisdiction: row.jurisdiction,
+        suggestedCode: row.suggestedCode,
+        finalCode: row.finalCode,
+        overridden: row.overridden,
+        confidence: row.confidence.toFixed(1),
+        status: row.status,
+        candidates: [...row.candidates],
+        evidence: [...row.evidence],
+        path: row.path === null ? null : [...row.path],
+        modelVersion: row.model.version,
+        modelIsSample: row.model.isSample,
+        createdBy: row.createdBy,
+        prevStatus: snapshot?.status ?? null,
+        prevFinalCode: snapshot?.finalCode ?? null,
+        prevOverridden: snapshot === null ? null : snapshot.overridden,
+        prevPath: snapshot === null || snapshot.path === null ? null : [...snapshot.path],
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      });
+  }
+
+  async insertAuditEntry(
+    workspaceId: WorkspaceId,
+    entry: SeedAuditEntryRow,
+    tx?: Transaction,
+  ): Promise<void> {
+    await executorOf(this.db, tx).insert(classificationAuditEntries).values({
+      id: entry.id,
+      workspaceId,
+      classificationId: entry.classificationId,
+      at: entry.at,
+      actor: entry.actor,
+      action: entry.action,
+      detail: entry.detail,
     });
   }
 }

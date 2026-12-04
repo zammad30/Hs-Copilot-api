@@ -4,3 +4,9 @@
 export const PLAN_IDS = ["free", "solo", "team"] as const;
 
 export type PlanId = (typeof PLAN_IDS)[number];
+
+// The plan id for a text value from the database, or undefined when it is not
+// one of the closed list.
+export function findPlanId(value: string): PlanId | undefined {
+  return PLAN_IDS.find((candidate) => candidate === value);
+}

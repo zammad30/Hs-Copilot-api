@@ -20,6 +20,13 @@ export interface FoundDemoData {
   readonly users: readonly FoundUser[];
 }
 
+// The id of the workspace that holds the first demo member, or undefined when there
+// is none. Used after the state is complete, when every demo member is in one
+// workspace.
+export function demoWorkspaceIdOf(found: FoundDemoData): string | undefined {
+  return found.members[0]?.workspaceId;
+}
+
 // Decides by email and status only, never by the invite expiry: an expired
 // invite for the invited person is still a complete demo. Empty: none of the
 // demo emails exists as a member or a user. Complete: every demo person is a

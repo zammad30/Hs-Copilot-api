@@ -24,6 +24,41 @@ const PUBLIC = "/api/v1/auth-probe/public";
 const ADMIN = "/api/v1/auth-probe/admin";
 const DECIDERS = "/api/v1/auth-probe/deciders";
 
+const BARRIER_TIMEOUT_MS = 10_000;
+
+interface LookupBarrier {
+  arrive(): Promise<void>;
+  // The message of a barrier that timed out, so the test can fail with it
+  // (a rejection inside a request would only show up as a 500).
+  failure(): string | undefined;
+}
+
+// Releases every waiter once `expected` calls have arrived. After the timeout it
+// releases them too and records how many arrived, so nothing hangs.
+function createLookupBarrier(expected: number, timeoutMs: number): LookupBarrier {
+  let arrived = 0;
+  let failure: string | undefined;
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const timer = setTimeout(() => {
+    failure = `barrier: only ${arrived} of ${expected} lookups arrived`;
+    release();
+  }, timeoutMs);
+  return {
+    async arrive() {
+      arrived += 1;
+      if (arrived === expected) {
+        clearTimeout(timer);
+        release();
+      }
+      await released;
+    },
+    failure: () => failure,
+  };
+}
+
 describe("session lookup and AuthGuard (e2e)", () => {
   let database: TestDatabase;
   let app: NestExpressApplication;
@@ -254,18 +289,33 @@ describe("session lookup and AuthGuard (e2e)", () => {
       expect(row.expiresAt).toEqual(new Date(new Date(START).getTime() + MINUTE_MS));
     });
 
+    // The touch is skipped when another request already refreshed the row before
+    // this request's lookup ran, so without a barrier the number of touch calls
+    // depends on timing (the pool is small, lookups are spread out). The barrier
+    // holds every request after its lookup until all 20 lookups have read the
+    // stale row, so all 20 must try to write and the conditional UPDATEs alone
+    // decide who wins. The wrapper waits after the lookup returned, so its pool
+    // connection is already released. vi.restoreAllMocks() in afterEach removes it.
     it("writes once for 20 parallel requests of a stale session", async () => {
       const signedIn = await user({
         lastUsedAt: new Date(clock.now().getTime() - 10 * MINUTE_MS),
         lastActiveAt: null,
       });
       const repository = app.get(SessionRepository, { strict: false });
+      const barrier = createLookupBarrier(20, BARRIER_TIMEOUT_MS);
+      const realLookup = repository.findByTokenHash.bind(repository);
+      vi.spyOn(repository, "findByTokenHash").mockImplementation(async (tokenHash, now) => {
+        const found = await realLookup(tokenHash, now);
+        await barrier.arrive();
+        return found;
+      });
       const sessionSpy = vi.spyOn(repository, "touchSession");
       const memberSpy = vi.spyOn(repository, "touchMemberActivity");
 
       const responses = await Promise.all(
         Array.from({ length: 20 }, () => get(ANY, signedIn.cookie)),
       );
+      expect(barrier.failure()).toBeUndefined();
       expect(responses.every((response) => response.status === 200)).toBe(true);
 
       expect(sessionSpy).toHaveBeenCalledTimes(20);
@@ -274,6 +324,30 @@ describe("session lookup and AuthGuard (e2e)", () => {
       const memberWrites = await Promise.all(memberSpy.mock.results.map((r) => r.value));
       expect(sessionWrites.reduce((sum, count) => sum + count, 0)).toBe(1);
       expect(memberWrites.reduce((sum, count) => sum + count, 0)).toBe(1);
+    });
+
+    it("sends no touch when an earlier request already refreshed the session", async () => {
+      const signedIn = await user({
+        lastUsedAt: new Date(clock.now().getTime() - 10 * MINUTE_MS),
+        lastActiveAt: null,
+      });
+      const repository = app.get(SessionRepository, { strict: false });
+      const sessionSpy = vi.spyOn(repository, "touchSession");
+      const memberSpy = vi.spyOn(repository, "touchMemberActivity");
+
+      expect((await get(ANY, signedIn.cookie)).status).toBe(200);
+      expect(sessionSpy).toHaveBeenCalledTimes(1);
+      expect(memberSpy).toHaveBeenCalledTimes(1);
+      const sessionAfterFirst = await readSession(signedIn.sessionId);
+      const memberAfterFirst = await readMember(signedIn.userId);
+      expect(sessionAfterFirst.lastUsedAt).toEqual(clock.now());
+      expect(memberAfterFirst.lastActiveAt).toEqual(clock.now());
+
+      expect((await get(ANY, signedIn.cookie)).status).toBe(200);
+      expect(sessionSpy).toHaveBeenCalledTimes(1);
+      expect(memberSpy).toHaveBeenCalledTimes(1);
+      expect(await readSession(signedIn.sessionId)).toEqual(sessionAfterFirst);
+      expect(await readMember(signedIn.userId)).toEqual(memberAfterFirst);
     });
 
     it("sends no touch for a fresh session", async () => {

@@ -5,9 +5,11 @@ import { buildSeedAppConfig } from "../src/config/seed-env.js";
 import { runSeedCommand } from "../src/modules/seed/seed.command.js";
 import { createSeedContext } from "../src/modules/seed/seed.context.js";
 import type { SeedContext } from "../src/modules/seed/seed.context.js";
+import { classificationResponseSchema } from "../src/modules/classifications/classifications.schemas.js";
 import { DEMO_PEOPLE } from "../src/modules/seed/seed.plan.js";
 import { SeedRepository } from "../src/modules/seed/seed.repository.js";
 import { createTestApp } from "./support/create-test-app.js";
+import { FakeClock } from "./support/fake-clock.js";
 import { createSignedInUser } from "./support/signed-in-user.js";
 import { createTestDatabase } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
@@ -276,6 +278,157 @@ describe("db:seed (e2e)", () => {
       const taylor = (response.body.items as Record<string, unknown>[]).at(-1);
       expect(taylor).not.toHaveProperty("lastActiveAt");
       expect(taylor).not.toHaveProperty("inviteToken");
+    });
+  });
+
+  describe("the sample classifications", () => {
+    const PERSON_NAMES = [...DEMO_PEOPLE.map((person) => person.name), "AI agent"];
+
+    async function classificationState(): Promise<Record<string, Record<string, unknown>[]>> {
+      return {
+        classifications: await rows("SELECT * FROM classifications ORDER BY id"),
+        audit: await rows("SELECT * FROM classification_audit_entries ORDER BY seq"),
+        runs: await rows("SELECT * FROM agent_runs ORDER BY id"),
+        usage: await rows("SELECT * FROM usage_counters ORDER BY period_key"),
+      };
+    }
+
+    it("writes 8 sample records with all four statuses, one override, a pending request and an undo", async () => {
+      await run();
+
+      const stored = await rows(
+        `SELECT status, overridden, model_is_sample, prev_status, jurisdiction, suggested_code
+         FROM classifications ORDER BY created_at DESC`,
+      );
+      expect(stored).toHaveLength(8);
+      expect(new Set(stored.map((row) => row.status))).toEqual(
+        new Set(["approved", "rejected", "needs_review", "pending"]),
+      );
+      expect(stored.filter((row) => row.overridden === true)).toHaveLength(1);
+      expect(stored.every((row) => row.model_is_sample === true)).toBe(true);
+      expect(stored.filter((row) => row.status === "pending")).toHaveLength(1);
+      expect(
+        await rows("SELECT 1 FROM classification_audit_entries WHERE action = 'undone'"),
+      ).toHaveLength(1);
+      expect(await rows("SELECT 1 FROM agent_runs")).toHaveLength(8);
+    });
+
+    it("uses the demo people as actors and dates in the past relative to the clock", async () => {
+      await run();
+
+      const actors = await rows("SELECT DISTINCT actor FROM classification_audit_entries");
+      for (const row of actors) {
+        expect(PERSON_NAMES).toContain(row.actor);
+      }
+      const dates = await rows(
+        `SELECT min(created_at) AS oldest, max(updated_at) AS newest FROM classifications`,
+      );
+      const { newest, oldest } = dates[0] ?? {};
+      expect(newest).toBeInstanceOf(Date);
+      expect(oldest).toBeInstanceOf(Date);
+      expect(Number(newest)).toBeLessThanOrEqual(new Date(START).getTime());
+      expect(Number(oldest)).toBeGreaterThan(new Date(START).getTime() - 30 * 24 * 3600 * 1000);
+    });
+
+    it("writes usage counters that match: the lifetime row and the month of the clock", async () => {
+      await run();
+
+      expect(
+        await rows(
+          "SELECT period_key, classifications_used, batch_uploads_used FROM usage_counters ORDER BY period_key",
+        ),
+      ).toEqual([
+        { period_key: "2026-03", classifications_used: 8, batch_uploads_used: 0 },
+        { period_key: "lifetime", classifications_used: 8, batch_uploads_used: 0 },
+      ]);
+    });
+
+    it("shows through the real API: the list, strict records, the usage and a decision on a sample", async () => {
+      await run();
+      const app = await createTestApp({
+        databaseUrl: database.url,
+        clock: new FakeClock(START),
+      });
+      apps.push(app);
+      const signIn = await testRequest(app)
+        .post("/api/v1/auth/sign-in")
+        .send({ email: "mina.patel@hs-copilot.test", password: PASSWORD })
+        .expect(200);
+      const cookie = cookieOf(signIn);
+
+      const list = await testRequest(app).get("/api/v1/classifications").set("Cookie", cookie);
+      expect(list.status).toBe(200);
+      expect(list.body.total).toBe(8);
+      for (const item of list.body.items as { id: string }[]) {
+        const detail = await testRequest(app)
+          .get(`/api/v1/classifications/${item.id}`)
+          .set("Cookie", cookie);
+        expect(detail.status).toBe(200);
+        expect(classificationResponseSchema.parse(detail.body).model?.isSample).toBe(true);
+        const run = await testRequest(app)
+          .get(`/api/v1/agent-runs/${String(detail.body.agentRunId)}`)
+          .set("Cookie", cookie);
+        expect(run.status).toBe(200);
+      }
+      const workspace = await testRequest(app).get("/api/v1/workspace").set("Cookie", cookie);
+      expect(workspace.body.usage.classificationsUsed).toBe(8);
+
+      const undoable = (list.body.items as { id: string; status: string }[]).find(
+        (item) => item.status === "approved",
+      );
+      const undo = await testRequest(app)
+        .post(`/api/v1/classifications/${String(undoable?.id)}/decision`)
+        .set("Cookie", cookie)
+        .send({ action: "undo" });
+      expect(undo.status).toBe(200);
+    });
+
+    it("tops up a complete demo that has members and no classifications, once, and changes no member", async () => {
+      await run();
+      const members = await snapshot();
+      await database.pool.query("DELETE FROM classifications");
+      await database.pool.query("DELETE FROM usage_counters");
+
+      const report = await run();
+
+      expect(report.exitCode).toBe(0);
+      expect(report.text).toContain("Its members were not changed");
+      expect(report.text).toContain("Added 8 sample classifications");
+      expect(await snapshot()).toEqual(members);
+      expect(await rows("SELECT 1 FROM classifications")).toHaveLength(8);
+      expect(
+        await rows("SELECT 1 FROM usage_counters WHERE classifications_used = 8"),
+      ).toHaveLength(2);
+
+      const again = await run();
+      expect(again.text).toContain("Nothing was changed");
+      expect(await rows("SELECT 1 FROM classifications")).toHaveLength(8);
+    });
+
+    it("changes nothing on a second run, records, entries, runs and usage included", async () => {
+      await run();
+      const before = await classificationState();
+
+      await run();
+
+      expect(await classificationState()).toEqual(before);
+    });
+
+    it("writes nothing at all when a sample fails, and the next run seeds everything", async () => {
+      const insert = vi
+        .spyOn(SeedRepository.prototype, "insertClassification")
+        .mockRejectedValueOnce(Object.assign(new Error("boom"), { code: "XX000" }));
+
+      const report = await run();
+
+      expect(report.exitCode).toBe(1);
+      expect(report.text).toBe("Seeding failed (code XX000). Nothing was written.\n");
+      expect(await countOf("workspaces")).toBe(0);
+      expect(await rows("SELECT 1 FROM classifications")).toHaveLength(0);
+
+      insert.mockRestore();
+      expect((await run()).exitCode).toBe(0);
+      expect(await rows("SELECT 1 FROM classifications")).toHaveLength(8);
     });
   });
 

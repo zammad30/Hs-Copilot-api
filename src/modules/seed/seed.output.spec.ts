@@ -9,6 +9,7 @@ import {
   formatRefusal,
   formatSeeded,
   formatTargetLine,
+  formatToppedUp,
 } from "./seed.output.js";
 
 const DESCRIPTION = "localhost:5433/hs_copilot_dev (NODE_ENV=development)";
@@ -19,6 +20,7 @@ function everyOutput(): string[] {
   return [
     formatTargetLine(DESCRIPTION),
     formatSeeded(DESCRIPTION),
+    formatToppedUp(DESCRIPTION),
     formatAlreadySeeded(DESCRIPTION),
     formatPartial(),
     ...REASONS.map((reason) => formatRefusal(reason)),
@@ -45,6 +47,17 @@ describe("seed output", () => {
         "  Sam Rivera <sam.rivera@hs-copilot.test> admin, active",
         "  Taylor Kim <taylor.kim@hs-copilot.test> analyst, invited (no token is shown, an admin can resend the invite)",
         "Every active user has the password from SEED_PASSWORD. It is not shown.",
+        "Added 8 sample classifications (sample data, not real tariff codes) and the matching usage.",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says only the samples were added when the demo existed without them", () => {
+    expect(formatToppedUp(DESCRIPTION)).toBe(
+      [
+        `The demo workspace "Demo workspace" already exists on ${DESCRIPTION}. Its members were not changed.`,
+        "Added 8 sample classifications (sample data, not real tariff codes) and the matching usage.",
         "",
       ].join("\n"),
     );
@@ -52,7 +65,7 @@ describe("seed output", () => {
 
   it("says nothing was changed when the data already exists", () => {
     expect(formatAlreadySeeded(DESCRIPTION)).toBe(
-      `The demo data already exists on ${DESCRIPTION}. Nothing was changed.\n`,
+      `The demo data already exists on ${DESCRIPTION}, with sample classifications. Nothing was changed.\n`,
     );
   });
 
