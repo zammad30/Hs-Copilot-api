@@ -29,6 +29,13 @@
       "when": 1796064044396,
       "tag": "0003_rate_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796401175988,
+      "tag": "0004_usage_counters",
+      "breakpoints": true
     }
   ]
 }
