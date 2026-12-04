@@ -2,6 +2,7 @@ import type { ConfigProblem } from "../../config/load-env.js";
 import { SEED_REFUSAL_MESSAGES } from "../../config/seed-guard.js";
 import type { SeedRefusalReason } from "../../config/seed-guard.js";
 import { DEMO_PEOPLE, DEMO_PLAN, DEMO_WORKSPACE_NAME } from "./seed.plan.js";
+import { SAMPLE_COUNT } from "./seed.samples.js";
 
 // The text db:seed prints. Every function returns fixed text plus, at most, the
 // description of the target (host, port, database, NODE_ENV), a refusal reason
@@ -26,12 +27,26 @@ export function formatSeeded(description: string): string {
     `Seeded the demo workspace "${DEMO_WORKSPACE_NAME}" (plan ${DEMO_PLAN}) on ${description}.`,
     ...lines,
     "Every active user has the password from SEED_PASSWORD. It is not shown.",
+    sampleLine(),
+    "",
+  ].join("\n");
+}
+
+function sampleLine(): string {
+  return `Added ${SAMPLE_COUNT} sample classifications (sample data, not real tariff codes) and the matching usage.`;
+}
+
+// A complete demo that had no classifications: only the samples were added.
+export function formatToppedUp(description: string): string {
+  return [
+    `The demo workspace "${DEMO_WORKSPACE_NAME}" already exists on ${description}. Its members were not changed.`,
+    sampleLine(),
     "",
   ].join("\n");
 }
 
 export function formatAlreadySeeded(description: string): string {
-  return `The demo data already exists on ${description}. Nothing was changed.\n`;
+  return `The demo data already exists on ${description}, with sample classifications. Nothing was changed.\n`;
 }
 
 export function formatPartial(): string {

@@ -4,8 +4,13 @@ import type { Database } from "../../database/database.tokens.js";
 import type { TransactionRunner } from "../../database/transaction-runner.js";
 import { openTransaction } from "../../database/transaction.js";
 import type { PasswordHasher } from "../auth/password-hasher.service.js";
+import type { AgentRunsService } from "../agent-runs/agent-runs.service.js";
+import type { ClassificationEngine } from "../agent-runs/classification-engine.js";
 import type { ReviewRulesService } from "../review-rules/review-rules.service.js";
+import type { TariffService } from "../tariff/tariff.service.js";
+import type { UsageService } from "../workspaces/usage.service.js";
 import { DEMO_PEOPLE, DEMO_WORKSPACE_NAME } from "./seed.plan.js";
+import { SAMPLE_COUNT } from "./seed.samples.js";
 import type { SeedRepository } from "./seed.repository.js";
 import { SeedService } from "./seed.service.js";
 import type { FoundDemoData } from "./seed.state.js";
@@ -30,7 +35,17 @@ const COMPLETE: FoundDemoData = {
 };
 const PARTIAL: FoundDemoData = { members: COMPLETE.members.slice(0, 2), users: [] };
 
-function setup(states: FoundDemoData[] = [EMPTY, EMPTY]) {
+const RESULT = {
+  suggestedCode: "8518300000",
+  confidence: 88.5,
+  candidates: [],
+  evidence: [],
+  model: { version: "stub-1", isSample: true },
+  steps: [],
+};
+
+// existingSamples: how many classifications the demo workspace already has.
+function setup(states: FoundDemoData[] = [EMPTY, EMPTY], existingSamples = 0) {
   const events: string[] = [];
   const queue = [...states];
   const repository = {
@@ -50,7 +65,14 @@ function setup(states: FoundDemoData[] = [EMPTY, EMPTY]) {
       events.push("user");
       return Promise.resolve();
     }),
+    countClassifications: vi.fn().mockResolvedValue(existingSamples),
+    insertClassification: vi.fn().mockResolvedValue(undefined),
+    insertAuditEntry: vi.fn().mockResolvedValue(undefined),
   };
+  const engine = { classify: vi.fn().mockResolvedValue(RESULT) };
+  const tariff = { buildPath: vi.fn().mockReturnValue([]) };
+  const agentRuns = { recordRun: vi.fn().mockResolvedValue(undefined) };
+  const usage = { consumeClassifications: vi.fn().mockResolvedValue(undefined) };
   let hashes = 0;
   const hasher = {
     hash: vi.fn().mockImplementation(() => {
@@ -93,8 +115,12 @@ function setup(states: FoundDemoData[] = [EMPTY, EMPTY]) {
     runner as unknown as TransactionRunner,
     ids as unknown as IdGenerator,
     clock as unknown as Clock,
+    engine as unknown as ClassificationEngine,
+    tariff as unknown as TariffService,
+    agentRuns as unknown as AgentRunsService,
+    usage as unknown as UsageService,
   );
-  return { service, events, repository, hasher, reviewRules, runner };
+  return { service, events, repository, hasher, reviewRules, runner, engine, agentRuns, usage };
 }
 
 describe("SeedService.seed", () => {
@@ -176,11 +202,61 @@ describe("SeedService.seed", () => {
     expect(invited[0]?.inviteTokenHash).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("hashes nothing and opens no transaction for a complete demo", async () => {
-    const { service, hasher, runner } = setup([COMPLETE]);
+  it("writes the samples in the same transaction as the demo, usage last, with the workspace id", async () => {
+    const { service, repository, agentRuns, usage, engine } = setup();
+    await service.seed(PASSWORD);
+
+    const workspace = repository.insertWorkspace.mock.calls[0]?.[0] as { id: string };
+    expect(engine.classify).toHaveBeenCalledTimes(SAMPLE_COUNT);
+    expect(repository.insertClassification).toHaveBeenCalledTimes(SAMPLE_COUNT);
+    for (const call of repository.insertClassification.mock.calls) {
+      expect(call[0]).toBe(workspace.id);
+      expect(call[2]).toBe(TX);
+    }
+    expect(repository.insertAuditEntry.mock.calls.length).toBeGreaterThanOrEqual(SAMPLE_COUNT * 2);
+    for (const call of repository.insertAuditEntry.mock.calls) {
+      expect(call[0]).toBe(workspace.id);
+      expect(call[2]).toBe(TX);
+    }
+    expect(agentRuns.recordRun).toHaveBeenCalledTimes(SAMPLE_COUNT);
+    expect(usage.consumeClassifications).toHaveBeenCalledTimes(1);
+    expect(usage.consumeClassifications).toHaveBeenCalledWith(workspace.id, SAMPLE_COUNT, NOW, TX);
+  });
+
+  it("hashes nothing and opens no transaction for a complete demo that already has samples", async () => {
+    const { service, hasher, runner, repository } = setup([COMPLETE], 3);
     expect(await service.seed(PASSWORD)).toBe("already_seeded");
     expect(hasher.hash).not.toHaveBeenCalled();
     expect(runner.run).not.toHaveBeenCalled();
+    expect(repository.insertClassification).not.toHaveBeenCalled();
+    expect(repository.countClassifications).toHaveBeenCalledWith(WORKSPACE);
+  });
+
+  it("tops up a complete demo without samples: no hash, no member write, samples and usage in one transaction", async () => {
+    const { service, hasher, runner, repository, usage } = setup([COMPLETE], 0);
+    expect(await service.seed(PASSWORD)).toBe("topped_up");
+    expect(hasher.hash).not.toHaveBeenCalled();
+    expect(runner.run).toHaveBeenCalledTimes(1);
+    expect(repository.insertWorkspace).not.toHaveBeenCalled();
+    expect(repository.insertMember).not.toHaveBeenCalled();
+    expect(repository.insertUser).not.toHaveBeenCalled();
+    expect(repository.insertClassification).toHaveBeenCalledTimes(SAMPLE_COUNT);
+    expect(usage.consumeClassifications).toHaveBeenCalledWith(WORKSPACE, SAMPLE_COUNT, NOW, TX);
+  });
+
+  it("counts again inside the transaction and writes nothing if the samples appeared meanwhile", async () => {
+    const { service, repository, usage } = setup([COMPLETE], 0);
+    repository.countClassifications.mockResolvedValueOnce(0).mockResolvedValueOnce(2);
+    expect(await service.seed(PASSWORD)).toBe("already_seeded");
+    expect(repository.insertClassification).not.toHaveBeenCalled();
+    expect(usage.consumeClassifications).not.toHaveBeenCalled();
+  });
+
+  it("rolls the whole top up back when a sample write fails", async () => {
+    const { service, repository, events } = setup([COMPLETE], 0);
+    repository.insertClassification.mockRejectedValue(new Error("boom"));
+    await expect(service.seed(PASSWORD)).rejects.toThrow("boom");
+    expect(events.at(-1)).toBe("rollback");
   });
 
   it("hashes nothing, opens no transaction and writes nothing for a partial demo", async () => {
@@ -195,6 +271,7 @@ describe("SeedService.seed", () => {
     const { service, repository, reviewRules } = setup([EMPTY, COMPLETE]);
     expect(await service.seed(PASSWORD)).toBe("already_seeded");
     expect(repository.insertWorkspace).not.toHaveBeenCalled();
+    expect(repository.insertClassification).not.toHaveBeenCalled();
     expect(reviewRules.createDefaults).not.toHaveBeenCalled();
   });
 
@@ -225,8 +302,16 @@ describe("SeedService.execute", () => {
     expect(report.text).toContain(DESCRIPTION);
   });
 
+  it("reports a topped up demo with exit code 0 and says the members were not changed", async () => {
+    const { service } = setup([COMPLETE], 0);
+    const report = await service.execute(PASSWORD, DESCRIPTION);
+    expect(report.exitCode).toBe(0);
+    expect(report.text).toContain("Its members were not changed");
+    expect(report.text).toContain(DESCRIPTION);
+  });
+
   it("reports an existing demo with exit code 0 and says nothing changed", async () => {
-    const { service } = setup([COMPLETE]);
+    const { service } = setup([COMPLETE], 5);
     const report = await service.execute(PASSWORD, DESCRIPTION);
     expect(report.exitCode).toBe(0);
     expect(report.text).toContain("Nothing was changed");
@@ -272,7 +357,7 @@ describe("SeedService.execute", () => {
   });
 
   it("never rejects and never puts the password or a hash in the text", async () => {
-    const outcomes = [setup(), setup([COMPLETE]), setup([PARTIAL])];
+    const outcomes = [setup(), setup([COMPLETE], 5), setup([COMPLETE], 0), setup([PARTIAL])];
     const failing = setup();
     failing.hasher.hash.mockRejectedValue(new Error(`password=${PASSWORD}`));
     outcomes.push(failing);

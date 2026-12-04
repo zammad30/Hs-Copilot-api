@@ -59,6 +59,14 @@ describe("listClassificationsQuerySchema", () => {
     }
   });
 
+  it.each([
+    ["done", ["status.0"]],
+    ["approved,done", ["status.1"]],
+    ["approved,done,nope", ["status.1", "status.2"]],
+  ])("reports a bad status value %j at its position in the list: %j", (status, expected) => {
+    expect(paths({ status })).toEqual(expected);
+  });
+
   it("trims the search, treats blank as no filter, and refuses 201 characters and NUL", () => {
     expect(listClassificationsQuerySchema.parse({ search: "  head  " }).search).toBe("head");
     expect(listClassificationsQuerySchema.parse({ search: "   " }).search).toBeUndefined();

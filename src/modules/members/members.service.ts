@@ -96,6 +96,22 @@ export class MembersService {
     return this.repository.countSeats(workspaceId, now, tx);
   }
 
+  // The display name of an ACTIVE member of the workspace, or undefined for an
+  // unknown id, a malformed id, an invited member and a member of another
+  // workspace. Used by the request_info decision, which needs an active assignee.
+  // A plain read, never a lock, so it adds no lock to the caller's transaction.
+  async findActiveMemberName(
+    workspaceId: WorkspaceId,
+    memberId: string,
+    tx?: Transaction,
+  ): Promise<string | undefined> {
+    if (!isUuidV4(memberId)) {
+      return undefined;
+    }
+    const found = await this.repository.findById(workspaceId, memberId, { lock: false }, tx);
+    return found?.status === "active" ? found.name : undefined;
+  }
+
   // POST /members/invite. The token, its hash, the id and the times are made
   // before the transaction, so nothing slow runs while it holds a connection. The
   // raw token goes only into the response, a repository gets the hash. In one

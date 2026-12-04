@@ -1,5 +1,5 @@
 import { DEMO_PEOPLE, DEMO_WORKSPACE_NAME } from "./seed.plan.js";
-import { classifySeedState } from "./seed.state.js";
+import { classifySeedState, demoWorkspaceIdOf } from "./seed.state.js";
 import type { FoundDemoData, FoundMember, FoundUser } from "./seed.state.js";
 
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
@@ -145,5 +145,12 @@ describe("classifySeedState", () => {
       index === 0 ? { ...member, email: "someone.else@hs-copilot.test" } : member,
     );
     expect(classifySeedState({ ...found, members: renamed })).toBe("partial");
+  });
+});
+
+describe("demoWorkspaceIdOf", () => {
+  it("gives the workspace of the demo members, and undefined when there are none", () => {
+    expect(demoWorkspaceIdOf(complete())).toBe(WORKSPACE);
+    expect(demoWorkspaceIdOf({ members: [], users: [] })).toBeUndefined();
   });
 });

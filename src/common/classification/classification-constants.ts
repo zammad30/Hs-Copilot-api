@@ -24,6 +24,12 @@ export const DESCRIPTION_MAX = 1000;
 export const SKU_MAX = 100;
 export const ATTRIBUTE_MAX = 200;
 
+// Decision text limits (contract, Decision rules), counted after trimming.
+export const DECISION_REASON_MAX = 1000;
+export const DECISION_NOTE_MAX = 500;
+// The longest code input that is looked at: the limit of normalizeHsCode.
+export const DECISION_CODE_INPUT_MAX = 64;
+
 export const AGENT_STEP_STATES = ["done", "active", "paused", "waiting", "failed"] as const;
 
 export type AgentStepState = (typeof AGENT_STEP_STATES)[number];
