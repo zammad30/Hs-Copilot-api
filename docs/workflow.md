@@ -99,6 +99,18 @@ Each task is planned first. No new dependency is expected. The one new table is 
 
 Moved to Phase 5, where they get their first caller: `consume` (the atomic conditional `UPDATE` of a usage counter, with the creation of a classification) and the expiry helpers (`expiresAt`, the expiring window). The demo plan switch needs no task: it is a documented SQL row in the deploy checklist (decisions, 2026-12-04).
 
+### Phase 5 tasks
+
+Each task is planned first. No new dependency is expected. One migration (`classifications`) comes in 5b, with no custom SQL. Stub data stays `isSample: true` until Phase 7 and Phase 8.
+
+| Task | Work                                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5a   | Contract clarifications (still version 4), decisions, this table, `GET` and `PUT /review-rules`, `WorkspacesService.getPlanLimits`, the edge `review-rules` to `workspaces`                                                                       |
+| 5b   | Foundation, no route: migration (`classifications`, `classification_audit_entries`, `agent_runs`), `src/common/hs-code`, expiry helpers, pure decision rules, usage consume with race tests, sample `tariff` module, stub `ClassificationEngine`, repositories |
+| 5c   | `POST /classifications`, `GET /classifications/:id`, `GET /agent-runs/:id`, consume in the creation transaction, `plan_limit_reached`, cleanup of expired records after write requests                                                            |
+| 5d   | `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
+| 5e   | `POST /classifications/:id/decision` with the concurrency tests, the seed extension (sample classifications as a second step), docs closing Phase 5                                                                                               |
+
 Build order that is not part of the contract: `GET` and `PATCH /workspace` are built in Phase 4 together with usage. `GET` and `PUT /review-rules` are built in Phase 5. Sign-up only inserts the default review rules row.
 
 ## Git (I do all of it)

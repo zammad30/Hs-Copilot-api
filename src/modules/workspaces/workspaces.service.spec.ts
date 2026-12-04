@@ -144,6 +144,29 @@ describe("WorkspacesService.update", () => {
   });
 });
 
+describe("WorkspacesService.getPlanLimits", () => {
+  it.each([
+    ["free", 5, false],
+    ["solo", 500, false],
+    ["team", 1300, true],
+  ])("gives the plan and the limits of the %s workspace", async (plan, limit, secondApprover) => {
+    const h = harness({
+      row: { id: WORKSPACE_ID, name: "A", defaultJurisdiction: "US_HTS", plan },
+    });
+    const result = await h.service.getPlanLimits(WORKSPACE_ID);
+    expect(result.plan).toBe(plan);
+    expect(result.limits.classifications.limit).toBe(limit);
+    expect(result.limits.secondApprover).toBe(secondApprover);
+    expect(h.repository.findById).toHaveBeenCalledWith(WORKSPACE_ID);
+    expect(h.usage.read).not.toHaveBeenCalled();
+  });
+
+  it("answers not_found when the row is missing", async () => {
+    const error = await errorOf(harness({ row: undefined }).service.getPlanLimits(WORKSPACE_ID));
+    expect(error).toMatchObject({ status: 404, code: "not_found" });
+  });
+});
+
 describe("WorkspacesService.get", () => {
   it("reads the lifetime row for the free plan and gives no periodEnd", async () => {
     const h = harness({

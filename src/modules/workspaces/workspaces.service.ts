@@ -15,7 +15,11 @@ import { buildWorkspaceView } from "./workspace-view.js";
 import { WorkspaceRepository } from "./workspaces.repository.js";
 import type { WorkspaceRow } from "./workspaces.repository.js";
 import { workspaceResponseSchema } from "./workspaces.schemas.js";
-import type { UpdateWorkspaceInput, WorkspaceResponse } from "./workspaces.schemas.js";
+import type {
+  UpdateWorkspaceInput,
+  WorkspaceLimits,
+  WorkspaceResponse,
+} from "./workspaces.schemas.js";
 
 // A new workspace starts on the free plan with United States as the default
 // destination (contract, Auth and sessions).
@@ -38,6 +42,11 @@ function toJurisdiction(value: string): Jurisdiction {
     throw new Error("Unknown destination in the database");
   }
   return jurisdiction;
+}
+
+export interface WorkspacePlanLimits {
+  readonly plan: PlanId;
+  readonly limits: WorkspaceLimits;
 }
 
 @Injectable()
@@ -101,6 +110,18 @@ export class WorkspacesService {
       throw new AppError(404, "not_found", "Resource not found");
     }
     return this.toView(workspaceId, row, now);
+  }
+
+  // The plan of the workspace and its limits, for modules above this one (review
+  // rules now, classifications and batches later). A plain read of the row of the
+  // session's own workspace. A missing row is a 404 like everywhere else.
+  async getPlanLimits(workspaceId: WorkspaceId): Promise<WorkspacePlanLimits> {
+    const row = await this.repository.findById(workspaceId);
+    if (row === undefined) {
+      throw new AppError(404, "not_found", "Resource not found");
+    }
+    const plan = toPlanId(row.plan);
+    return { plan, limits: this.plans.get(plan).limits };
   }
 
   // The same body for GET and PATCH. The plan decides which usage row counts.
