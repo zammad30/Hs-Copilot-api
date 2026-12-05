@@ -36,7 +36,7 @@ One small task at a time. Never more than one module or one concern per task.
 | 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
 | 5     | Classifications, decisions, audit trail, review rules                                              | done                      |
 | 6     | Batches and export                                                                                 | done (6a, 6b and 6c)      |
-| 7     | Tariff data ingestion, code and path validation                                                    |                           |
+| 7     | Tariff data ingestion, code and path validation                                                    | 7a and 7b done (US_HTS)   |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
 | 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
 
@@ -110,6 +110,16 @@ Each task is planned first. No new dependency is expected. One migration (`class
 | 5c   | (done) `POST /classifications`, `GET /classifications/:id`, `GET /agent-runs/:id`, consume in the creation transaction, `plan_limit_reached`, cleanup of expired records after write requests                                                            |
 | 5d   | (done) `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
 | 5e   | (done, Phase 5 is done) `POST /classifications/:id/decision` (reviewer and admin, one transaction with the row lock) with three concurrency tests, the seed extension (8 sample classifications as a second step that also tops up a seeded database), docs closing Phase 5                                                                                               |
+
+### Phase 7 tasks
+
+Each task is planned first. No new dependency. Two migrations come in 7a (`tariff_tables`, generated with drizzle-kit, and `tariff_search_index`, custom SQL). Only `US_HTS` gets real data, the other five destinations stay sample. I download the USITC JSON file myself into the git-ignored `data/` folder and run `db:migrate` and `db:tariff-import` myself.
+
+| Task | Work                                                                                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 7a   | (done) Tables `tariff_editions` and `tariff_lines`, `TariffRepository`, pure USITC parser with a small fixture, `db:tariff-import` (guard, command, context, one transaction, idempotent by checksum), the exact-path exemption of `tariff-import.context.ts` in the import rule, `data/` in `.gitignore` |
+| 7b   | (done) Async `TariffService` (leaf code check for every decision that carries a code, path resolver, full-text search), `isSample` rules, the stub engine on the real tariff, wiring in create, decisions, batches and the seed, contract clarifications (Destinations, path, evidence)                    |
+| 7c   | Not planned yet: the run on Neon (by hand), the deploy-checklist rows, chapter titles from the USITC source if the file has them, the evaluation summary `htsSnapshot`                                                                                                                              |
 
 ### Phase 6 tasks
 

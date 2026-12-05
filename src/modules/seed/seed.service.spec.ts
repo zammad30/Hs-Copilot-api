@@ -70,7 +70,10 @@ function setup(states: FoundDemoData[] = [EMPTY, EMPTY], existingSamples = 0) {
     insertAuditEntry: vi.fn().mockResolvedValue(undefined),
   };
   const engine = { classify: vi.fn().mockResolvedValue(RESULT) };
-  const tariff = { buildPath: vi.fn().mockReturnValue([]) };
+  const tariff = {
+    buildPath: vi.fn().mockReturnValue([]),
+    pathResolver: vi.fn().mockResolvedValue(() => []),
+  };
   const agentRuns = { recordRun: vi.fn().mockResolvedValue(undefined) };
   const usage = { consumeClassifications: vi.fn().mockResolvedValue(undefined) };
   let hashes = 0;

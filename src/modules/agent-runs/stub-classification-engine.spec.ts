@@ -1,7 +1,29 @@
 import { checkImportCode } from "../../common/hs-code/hs-code.js";
+import type { TariffSearchResult, TariffService } from "../tariff/tariff.service.js";
 import { StubClassificationEngine } from "./stub-classification-engine.js";
 
-const engine = new StubClassificationEngine();
+// No tariff data: the sample behavior, as in Phase 5.
+const noData = { searchCandidates: vi.fn().mockResolvedValue(undefined) };
+const engine = new StubClassificationEngine(noData as unknown as TariffService);
+
+const FOUND: TariffSearchResult = {
+  editionLabel: "2026 Revision 3",
+  source: "USITC HTS",
+  candidates: [
+    {
+      code: "8518302000",
+      title: "Other: > Headphones",
+      headingText: "Microphones and stands:",
+      rank: 0.9,
+    },
+    {
+      code: "8518301000",
+      title: "Telephone headsets",
+      headingText: "Microphones and stands:",
+      rank: 0.5,
+    },
+  ],
+};
 
 function classify(description: string, jurisdiction: "US_HTS" | "EU_CN" | "TR_GTIP" = "US_HTS") {
   return engine.classify({ description, attributes: {}, jurisdiction });
@@ -76,6 +98,65 @@ describe("StubClassificationEngine", () => {
       expect(candidate.title).toContain("(sample)");
       expect(JSON.stringify(candidate.reasoning)).toContain("sample data");
     }
+  });
+
+  describe("with imported tariff data", () => {
+    const search = vi.fn().mockResolvedValue(FOUND);
+    const real = new StubClassificationEngine({
+      searchCandidates: search,
+    } as unknown as TariffService);
+
+    it("suggests the real codes in rank order, with real tariff evidence and no ruling", async () => {
+      const result = await real.classify({
+        description: "Wireless headphones",
+        attributes: { material: "ABS" },
+        jurisdiction: "US_HTS",
+      });
+
+      expect(search).toHaveBeenCalledWith("US_HTS", "wireless headphones abs", 3);
+      expect(result.suggestedCode).toBe("8518302000");
+      expect(result.candidates.map((candidate) => [candidate.code, candidate.confidence])).toEqual([
+        ["8518302000", 88.5],
+        ["8518301000", 7.5],
+      ]);
+      expect(result.evidence).toEqual([
+        {
+          kind: "tariff_text",
+          title: "Heading 8518 (USITC HTS)",
+          reference: "USITC HTS 2026 Revision 3, 8518.30.2000",
+          excerpt: "Microphones and stands:",
+          sourceUrl: "https://hts.usitc.gov/",
+          isSample: false,
+        },
+      ]);
+    });
+
+    it("keeps the model marked as sample and says the confidence is not a probability", async () => {
+      const result = await real.classify({
+        description: "Wireless headphones",
+        attributes: {},
+        jurisdiction: "US_HTS",
+      });
+
+      expect(result.model).toEqual({ version: "stub-1", isSample: true });
+      expect(JSON.stringify(result.candidates[0]?.reasoning)).toContain("not a model probability");
+      expect(result.steps.map((step) => step.id)).toEqual(["extract", "search", "notes", "rank"]);
+    });
+
+    it("falls back to the sample result when nothing matches", async () => {
+      const none = new StubClassificationEngine({
+        searchCandidates: vi.fn().mockResolvedValue(undefined),
+      } as unknown as TariffService);
+
+      const result = await none.classify({
+        description: "an unknown thing",
+        attributes: {},
+        jurisdiction: "US_HTS",
+      });
+
+      expect(result.suggestedCode).toBe("3926900000");
+      expect(result.evidence.every((item) => item.isSample)).toBe(true);
+    });
   });
 
   it("returns the four steps of a finished run, with the fixed slugs, all done", async () => {

@@ -13,6 +13,7 @@ import type { Jurisdiction } from "../../common/jurisdictions/jurisdiction.js";
 import type { Transaction } from "../../database/transaction.js";
 import { AgentRunsService } from "../agent-runs/agent-runs.service.js";
 import { TariffService } from "../tariff/tariff.service.js";
+import type { PathResolver } from "../tariff/tariff.service.js";
 import { WorkspacesService } from "../workspaces/workspaces.service.js";
 import { ClassificationRepository } from "./classifications.repository.js";
 import type {
@@ -140,7 +141,8 @@ export class ClassificationBatchRowsService {
     now: Date,
     tx: Transaction,
   ): Promise<void> {
-    const path: PathLevel[] = this.tariff.buildPath(row.jurisdiction, result.suggestedCode);
+    const resolve = await this.tariff.pathResolver(row.jurisdiction, [result.suggestedCode], tx);
+    const path: PathLevel[] = resolve(result.suggestedCode);
     const changed = await this.repository.completeBatchRow(
       workspaceId,
       row.id,
@@ -194,13 +196,25 @@ export class ClassificationBatchRowsService {
       expiryCutoff(now, limits.auditRetentionDays),
       tx,
     );
+    const isApprovable = (row: (typeof rows)[number]): boolean =>
+      row.status === "needs_review" && row.suggestedCode !== "" && row.confidence >= minConfidence;
+    // The pure rules are synchronous, so the path lines of every record that will be
+    // approved are loaded first, one query per destination for the whole batch.
+    const codesByJurisdiction = new Map<Jurisdiction, string[]>();
+    for (const row of rows.filter(isApprovable)) {
+      codesByJurisdiction.set(row.jurisdiction, [
+        ...(codesByJurisdiction.get(row.jurisdiction) ?? []),
+        row.suggestedCode,
+      ]);
+    }
+    const resolvers = new Map<Jurisdiction, PathResolver>();
+    for (const [jurisdiction, codes] of codesByJurisdiction) {
+      resolvers.set(jurisdiction, await this.tariff.pathResolver(jurisdiction, codes, tx));
+    }
     let approved = 0;
     for (const row of rows) {
-      if (
-        row.status !== "needs_review" ||
-        row.suggestedCode === "" ||
-        row.confidence < minConfidence
-      ) {
+      const pathFor = resolvers.get(row.jurisdiction);
+      if (!isApprovable(row) || pathFor === undefined) {
         continue;
       }
       const result = applyDecision({
@@ -213,7 +227,7 @@ export class ClassificationBatchRowsService {
         snapshot: row.snapshot,
         suggestedCode: row.suggestedCode,
         decision: { action: "approve" },
-        pathFor: (digits) => this.tariff.buildPath(row.jurisdiction, digits),
+        pathFor,
       });
       if (result.kind !== "applied") {
         throw new Error("An approve is always applied");

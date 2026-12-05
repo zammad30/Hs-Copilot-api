@@ -8,6 +8,7 @@ import type { Database } from "../../database/database.tokens.js";
 import type { TransactionRunner } from "../../database/transaction-runner.js";
 import type { MembersService } from "../members/members.service.js";
 import type { ReviewRulesService } from "../review-rules/review-rules.service.js";
+import type { TariffRepository } from "../tariff/tariff.repository.js";
 import { TariffService } from "../tariff/tariff.service.js";
 import type { WorkspacesService } from "../workspaces/workspaces.service.js";
 import type { DecisionInput } from "./classification-decisions.schemas.js";
@@ -50,11 +51,17 @@ const ROW: ClassificationRow = {
   agentRunId: null,
 };
 
+// No imported tariff data: the sample behavior of Phase 5 (length rule only).
+const noTariffData = {
+  findCurrentEdition: vi.fn().mockResolvedValue(undefined),
+} as unknown as TariffRepository;
+
 function harness(
   options: {
     row?: ClassificationRow | undefined;
     isReasonRequired?: boolean;
     assignee?: string | undefined;
+    tariffData?: TariffRepository;
   } = {},
 ) {
   const tx = openTransaction({} as Database);
@@ -79,7 +86,7 @@ function harness(
     { run } as unknown as TransactionRunner,
     { now: () => NOW } as unknown as Clock,
     { newId: () => "00000000-0000-4000-8000-0000000000cc" } as unknown as IdGenerator,
-    new TariffService(),
+    new TariffService(options.tariffData ?? noTariffData),
     {
       getPlanLimits: vi.fn().mockResolvedValue({ limits: { auditRetentionDays: 30 } }),
     } as unknown as WorkspacesService,
@@ -158,6 +165,76 @@ describe("ClassificationDecisionsService.decide", () => {
     expect(issuePaths(error)).toEqual(["code"]);
     await turkey.service.decide(USER, ID, { action: "approve", code: "8518.30.000000" });
     expect(turkey.repository.updateDecision).toHaveBeenCalledTimes(1);
+  });
+
+  describe("with imported tariff data", () => {
+    function withData() {
+      const tariffData = {
+        findCurrentEdition: vi.fn().mockResolvedValue({ editionLabel: "E", source: "USITC HTS" }),
+        hasLeaf: vi.fn((_jurisdiction: string, code: string) =>
+          Promise.resolve(code === "8518302000"),
+        ),
+        findLines: vi.fn().mockResolvedValue([]),
+      };
+      return { tariffData, ...harness({ tariffData: tariffData as unknown as TariffRepository }) };
+    }
+
+    it.each([
+      ["approve", { action: "approve", code: "8518.30.9999" }],
+      ["override", { action: "override", code: "8518.30.9999", reason: "Because" }],
+    ] as const)("is a 422 on `code` for an unknown code in %s", async (_name, input) => {
+      const h = withData();
+
+      const error = await errorOf(h.service.decide(USER, ID, input));
+
+      expect(issuePaths(error)).toEqual(["code"]);
+      expect(error.details).toEqual({
+        issues: [{ path: "code", message: "Unknown code for this destination" }],
+      });
+      expect(h.repository.updateDecision).not.toHaveBeenCalled();
+    });
+
+    it("reports an unknown code and a missing reason together", async () => {
+      const h = withData();
+
+      const error = await errorOf(
+        h.service.decide(USER, ID, { action: "override", code: "8518309999" }),
+      );
+
+      expect(issuePaths(error)).toEqual(["code", "reason"]);
+    });
+
+    it("accepts a code that is a leaf line and loads the path lines on the transaction", async () => {
+      const h = withData();
+
+      await h.service.decide(USER, ID, { action: "approve", code: "8518.30.2000" });
+
+      expect(h.tariffData.hasLeaf).toHaveBeenCalledWith("US_HTS", "8518302000", h.tx);
+      expect(h.tariffData.findLines).toHaveBeenCalledWith("US_HTS", expect.any(Array), h.tx);
+      expect(h.repository.updateDecision).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not look up a code for an approve without one, a reject or an undo", async () => {
+      const h = withData();
+
+      await h.service.decide(USER, ID, { action: "approve" });
+      await h.service.decide(USER, ID, { action: "reject", reason: "No" });
+
+      expect(h.tariffData.hasLeaf).not.toHaveBeenCalled();
+    });
+
+    it("keeps the length rule for a destination without data", async () => {
+      const h = harness({
+        tariffData: {
+          findCurrentEdition: vi.fn().mockResolvedValue(undefined),
+          hasLeaf: vi.fn(),
+        } as unknown as TariffRepository,
+      });
+
+      await h.service.decide(USER, ID, { action: "approve", code: "8518.30.9999" });
+
+      expect(h.repository.updateDecision).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("is a 422 for an assignee who is not an active member of the workspace", async () => {

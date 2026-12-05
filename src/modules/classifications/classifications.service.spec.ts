@@ -9,6 +9,7 @@ import type { Database } from "../../database/database.tokens.js";
 import type { TransactionRunner } from "../../database/transaction-runner.js";
 import type { AgentRunsService } from "../agent-runs/agent-runs.service.js";
 import { StubClassificationEngine } from "../agent-runs/stub-classification-engine.js";
+import type { TariffRepository } from "../tariff/tariff.repository.js";
 import { TariffService } from "../tariff/tariff.service.js";
 import type { UsageService } from "../workspaces/usage.service.js";
 import type { WorkspacesService } from "../workspaces/workspaces.service.js";
@@ -79,14 +80,18 @@ function harness(setup: Setup = {}) {
   const ids = { newId: () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}` };
   const run = vi.fn((work: (transaction: typeof tx) => Promise<unknown>) => work(tx));
   const clock = { now: setup.now ?? (() => NOW) } as unknown as Clock;
+  // No imported tariff data: the sample behavior of Phase 5.
+  const tariff = new TariffService({
+    findCurrentEdition: vi.fn().mockResolvedValue(undefined),
+  } as unknown as TariffRepository);
   const service = new ClassificationsService(
     repository as unknown as ClassificationRepository,
     { run } as unknown as TransactionRunner,
     clock,
     ids as unknown as IdGenerator,
-    new StubClassificationEngine(),
+    new StubClassificationEngine(tariff),
     agentRuns as unknown as AgentRunsService,
-    new TariffService(),
+    tariff,
     usage as unknown as UsageService,
     workspaces as unknown as WorkspacesService,
   );
