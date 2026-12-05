@@ -7,13 +7,15 @@ import { posix } from "node:path";
 export const DATABASE_IMPORT_RULE = "database-imports";
 
 const DATABASE_DIR = "src/database";
-// The seed context wires the database around the seed module the way
-// app.factory.ts does. Only this exact path, no other seed file.
+// The seed context and the tariff import context wire the database around their
+// module the way app.factory.ts does. Only these exact paths, no other file of those
+// folders.
 const EXEMPT_FILES = new Set([
   "src/main.ts",
   "src/app.factory.ts",
   "src/app.module.ts",
   "src/modules/seed/seed.context.ts",
+  "src/modules/tariff/tariff-import.context.ts",
 ]);
 // Packages that only repositories may import (also their sub paths).
 const FORBIDDEN_PACKAGE = /^(?:drizzle-orm|drizzle-kit|pg)(?:\/|$)/;
