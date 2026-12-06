@@ -159,3 +159,23 @@ Build order that is not part of the contract: `GET` and `PATCH /workspace` are b
 Generate a migration in PowerShell with `npx drizzle-kit generate --name=<name>` (a hand-written one: `npx drizzle-kit generate --custom --name=<name>`). Run `npx drizzle-kit generate` once more afterwards: it must say there are no schema changes.
 
 Run npm scripts in PowerShell, not Claude Code's bash shell. `npm run check` is the one gate.
+
+## Run locally with the frontend
+
+Names only, no secrets. Run each command by hand in PowerShell from the repo root.
+
+1. Start Postgres: `npm run db:up` (container `hs-copilot-pg`, `127.0.0.1:5433`, dev database `hs_copilot_dev`).
+2. Local `.env` (git-ignored, never committed): set `DATABASE_URL` and `DATABASE_DIRECT_URL` to the dev database, `CORS_ORIGINS=http://localhost:5173` (the frontend dev server origin, exact string, no trailing slash) and `SEED_PASSWORD` (8 to 128 characters, a throwaway). Leave `NODE_ENV` unset or `development`. An empty `CORS_ORIGINS` refuses every POST, PUT, PATCH and DELETE with 403, so sign-in fails until it is set.
+3. Migrate: `npm run db:migrate`.
+4. Seed: `npm run db:seed` (demo workspace, 4 active users, 1 invite, 8 sample classifications). A second run changes nothing.
+5. Tariff data (optional, only for real US HTS search): `npm run build`, then `node dist/modules/tariff/tariff-import.main.js --jurisdiction US_HTS --file data/<file>.json --edition "<label>"`. Without it every destination is sample data.
+6. Start the API: `npm run start:dev`. It listens on `http://localhost:3000/api/v1` (`PORT` changes it). Check `GET /api/v1/health`.
+
+Seeded sign-in emails (all share `SEED_PASSWORD`): `alex.morgan@hs-copilot.test` (admin), `mina.patel@hs-copilot.test` (reviewer), `jordan.lee@hs-copilot.test` (analyst), `sam.rivera@hs-copilot.test` (admin). `taylor.kim@hs-copilot.test` is only invited and cannot sign in.
+
+Frontend dev server on `http://localhost:5173` with a proxy of `/api` to `http://localhost:3000`:
+
+- The browser sends `Origin: http://localhost:5173` on every non-GET request and the proxy passes it on unchanged (do not rewrite it). It must equal an entry of `CORS_ORIGINS` exactly, otherwise 403 `forbidden`.
+- The cookie `hs_session` is `HttpOnly`, `SameSite=Lax`, `Path=/` and has no `Secure` flag outside production, so it works over plain `http://localhost`. Through the proxy it is first-party. Do not set `NODE_ENV=production` locally (it needs https origins and `sslmode=verify-full`).
+- Calling `http://localhost:3000` directly from the page instead of the proxy also works (same site, different port) but needs `credentials: "include"` and CORS, and `Retry-After` is readable only then because of the CORS exposed headers.
+- Check in this order: sign in, `GET /api/v1/me`, then one POST (for example a classification).
