@@ -113,7 +113,7 @@ Each task is planned first. No new dependency is expected. One migration (`class
 
 ### Phase 7 tasks
 
-Each task is planned first. No new dependency. Two migrations come in 7a (`tariff_tables`, generated with drizzle-kit, and `tariff_search_index`, custom SQL). Only `US_HTS` gets real data, the other five destinations stay sample. I download the USITC JSON file myself into the git-ignored `data/` folder and run `db:migrate` and `db:tariff-import` myself.
+Each task is planned first. No new dependency. Two migrations come in 7a (`tariff_tables`, generated with drizzle-kit, and `tariff_search_index`, custom SQL). Only `US_HTS` gets real data, the other five destinations stay sample. I download the USITC JSON file myself into the git-ignored `data/` folder and run `db:migrate` and `db:tariff-import` myself. In PowerShell the import runs as `npm run build`, then `node dist/modules/tariff/tariff-import.main.js --jurisdiction US_HTS --file <path> --edition "<label>"`, because `npm run db:tariff-import -- --flags` loses its flags in PowerShell.
 
 | Task | Work                                                                                                                                                                                                                                                                                              |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
