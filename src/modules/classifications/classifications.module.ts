@@ -6,6 +6,7 @@ import { MembersModule } from "../members/members.module.js";
 import { ReviewRulesModule } from "../review-rules/review-rules.module.js";
 import { TariffModule } from "../tariff/tariff.module.js";
 import { WorkspacesModule } from "../workspaces/workspaces.module.js";
+import { ClassificationBatchRowsService } from "./classification-batch-rows.service.js";
 import { ClassificationDecisionsService } from "./classification-decisions.service.js";
 import { ClassificationsCollectionController } from "./classifications-collection.controller.js";
 import { ClassificationsCollectionService } from "./classifications-collection.service.js";
@@ -34,8 +35,13 @@ import { ClassificationsService } from "./classifications.service.js";
     ClassificationsService,
     ClassificationsCollectionService,
     ClassificationDecisionsService,
+    ClassificationBatchRowsService,
     IdGenerator,
   ],
-  exports: [ClassificationsService],
+  exports: [
+    ClassificationsService,
+    ClassificationsCollectionService,
+    ClassificationBatchRowsService,
+  ],
 })
 export class ClassificationsModule {}

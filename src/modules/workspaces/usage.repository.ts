@@ -79,4 +79,43 @@ export class UsageRepository {
         set: { classificationsUsed: sql`${usageCounters.classificationsUsed} + ${amount}` },
       });
   }
+
+  // A batch upload counts `rows` classifications and one upload in one period
+  // row, in one atomic statement (the same lock as above). A limit that is given
+  // is judged on the result: the classification limit for the row of the plan's
+  // classification period, the upload limit for the month row. A period without a
+  // limit is added with no condition. Returns false when a judged limit would be
+  // passed (nothing changes). The caller makes sure the first insert of a period
+  // is within the given limits, because an insert has no condition to judge.
+  async addBatch(
+    workspaceId: WorkspaceId,
+    periodKey: string,
+    rows: number,
+    limits: { readonly classifications?: number; readonly uploads?: number },
+    tx: Transaction,
+  ): Promise<boolean> {
+    const conditions = [];
+    if (limits.classifications !== undefined) {
+      conditions.push(
+        sql`${usageCounters.classificationsUsed} + ${rows} <= ${limits.classifications}`,
+      );
+    }
+    if (limits.uploads !== undefined) {
+      conditions.push(sql`${usageCounters.batchUploadsUsed} + 1 <= ${limits.uploads}`);
+    }
+    const setWhere = conditions.length === 0 ? undefined : sql.join(conditions, sql` and `);
+    const result = await executorOf(this.db, tx)
+      .insert(usageCounters)
+      .values({ workspaceId, periodKey, classificationsUsed: rows, batchUploadsUsed: 1 })
+      .onConflictDoUpdate({
+        target: [usageCounters.workspaceId, usageCounters.periodKey],
+        set: {
+          classificationsUsed: sql`${usageCounters.classificationsUsed} + ${rows}`,
+          batchUploadsUsed: sql`${usageCounters.batchUploadsUsed} + 1`,
+        },
+        ...(setWhere === undefined ? {} : { setWhere }),
+      })
+      .returning({ used: usageCounters.classificationsUsed });
+    return result.length > 0;
+  }
 }

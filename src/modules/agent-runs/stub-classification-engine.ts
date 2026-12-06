@@ -1,6 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import type { AgentRunStep } from "../../common/classification/classification-constants.js";
-import { toSampleImportCode } from "../../common/hs-code/hs-code.js";
+import { formatHsCode, toSampleImportCode } from "../../common/hs-code/hs-code.js";
+import { TariffService } from "../tariff/tariff.service.js";
+import type { TariffSearchResult } from "../tariff/tariff.service.js";
 import { ClassificationEngine } from "./classification-engine.js";
 import type {
   CandidateResult,
@@ -125,11 +127,30 @@ export const STUB_MODEL = { version: "stub-1", isSample: true } as const;
 // the lowercase description, material and intended use.
 @Injectable()
 export class StubClassificationEngine extends ClassificationEngine {
-  classify(input: ClassifyInput): Promise<ClassificationResult> {
+  constructor(private readonly tariff: TariffService) {
+    super();
+  }
+
+  async classify(input: ClassifyInput): Promise<ClassificationResult> {
     const text = [input.description, input.attributes.material, input.attributes.intendedUse]
       .filter((part): part is string => part !== undefined)
       .join(" ")
       .toLowerCase();
+    // A destination with imported tariff data gets real codes and real tariff text
+    // from a full-text search. Nothing matched, or no data, or a sample destination:
+    // the sample behavior below, unchanged.
+    const found = await this.tariff.searchCandidates(
+      input.jurisdiction,
+      text,
+      MATCHED_CONFIDENCES.length,
+    );
+    if (found !== undefined) {
+      return realResult(found);
+    }
+    return this.sampleResult(input, text);
+  }
+
+  private sampleResult(input: ClassifyInput, text: string): ClassificationResult {
     const matched = SAMPLE_ENTRIES.find((entry) =>
       entry.keywords.some((keyword) => text.includes(keyword)),
     );
@@ -168,13 +189,85 @@ export class StubClassificationEngine extends ClassificationEngine {
     if (top === undefined) {
       throw new Error("The stub engine always has a first candidate");
     }
-    return Promise.resolve({
+    return {
       suggestedCode: top.code,
       confidence: top.confidence,
       candidates,
       evidence,
       model: STUB_MODEL,
       steps: STEPS,
-    });
+    };
   }
+}
+
+const REAL_STEPS: readonly AgentRunStep[] = [
+  {
+    id: "extract",
+    title: "Extract product attributes",
+    detail: "Read the description and attributes (stub engine, no AI model)",
+    state: "done",
+  },
+  {
+    id: "search",
+    title: "Search tariff headings",
+    detail: "Searched the imported tariff text by keywords",
+    state: "done",
+  },
+  {
+    id: "notes",
+    title: "Apply heading notes",
+    detail: "No heading notes were applied by the stub engine",
+    state: "done",
+  },
+  {
+    id: "rank",
+    title: "Rank candidates",
+    detail: "Ranked the best keyword matches, not a model probability",
+    state: "done",
+  },
+];
+
+const REAL_TARIFF_URL = "https://hts.usitc.gov/";
+const EXCERPT_MAX = 500;
+
+// The result for a destination with imported tariff data. The codes and the tariff
+// text are real. The confidences stay fixed ranks and `model.isSample` stays true,
+// because the engine is still the stub and a keyword match is not a probability.
+// There is no ruling evidence: no ruling source is verified (contract, Destinations).
+function realResult(found: TariffSearchResult): ClassificationResult {
+  const candidates: CandidateResult[] = found.candidates.map((candidate, index) => ({
+    code: candidate.code,
+    title: candidate.title,
+    confidence: MATCHED_CONFIDENCES[index] ?? 0,
+    reasoning: [
+      {
+        title: "Keyword match",
+        body: "The description shares words with the tariff text of this line. The confidence is a fixed rank of the stub engine, not a model probability.",
+      },
+    ],
+  }));
+  const top = candidates[0];
+  const topHit = found.candidates[0];
+  if (top === undefined || topHit === undefined) {
+    throw new Error("A search result always has a first candidate");
+  }
+  const heading = top.code.slice(0, 4);
+  const evidence: EvidenceResult[] = [
+    {
+      kind: "tariff_text",
+      title: `Heading ${heading} (${found.source})`,
+      reference: `${found.source} ${found.editionLabel}, ${formatHsCode(top.code)}`,
+      excerpt: topHit.headingText.slice(0, EXCERPT_MAX),
+      sourceUrl: REAL_TARIFF_URL,
+      isSample: false,
+    },
+  ];
+  return {
+    suggestedCode: top.code,
+    confidence: top.confidence,
+    candidates,
+    evidence,
+    model: STUB_MODEL,
+    steps: REAL_STEPS,
+  };
 }

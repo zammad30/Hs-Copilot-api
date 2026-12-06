@@ -49,3 +49,25 @@ export interface PathLevel {
   readonly title: string;
   readonly isSample?: boolean;
 }
+
+// Batch limits of the contract (Batches and CSV). A file over 500 data rows is 403
+// batch_rows on every plan.
+export const BATCH_MAX_ROWS = 500;
+export const BATCH_FILENAME_MAX = 255;
+export const BATCH_STATUSES = ["processing", "throttled", "paused", "complete"] as const;
+
+export type BatchStatus = (typeof BATCH_STATUSES)[number];
+
+// The steps of a run that has not started, one per step of the contract (Agent
+// runs). A batch row has this run until the processor completes it.
+export const QUEUED_RUN_STEPS: readonly AgentRunStep[] = [
+  {
+    id: "extract",
+    title: "Extract product attributes",
+    detail: "Waiting to start",
+    state: "waiting",
+  },
+  { id: "search", title: "Search tariff headings", detail: "Waiting to start", state: "waiting" },
+  { id: "notes", title: "Apply heading notes", detail: "Waiting to start", state: "waiting" },
+  { id: "rank", title: "Rank candidates", detail: "Waiting to start", state: "waiting" },
+];

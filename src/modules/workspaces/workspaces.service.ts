@@ -3,7 +3,7 @@ import { AppError } from "../../common/errors/app-error.js";
 import { JURISDICTIONS } from "../../common/jurisdictions/jurisdiction.js";
 import type { Jurisdiction } from "../../common/jurisdictions/jurisdiction.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
-import { PLAN_IDS } from "../../common/plans/plan-id.js";
+import { requirePlanId } from "../../common/plans/plan-id.js";
 import type { PlanId } from "../../common/plans/plan-id.js";
 import { Clock } from "../../common/time/clock.js";
 import type { Transaction } from "../../database/transaction.js";
@@ -26,16 +26,8 @@ import type {
 export const NEW_WORKSPACE_PLAN = "free";
 export const NEW_WORKSPACE_JURISDICTION = "US_HTS";
 
-// The row of a signed-in session exists and both columns have a CHECK, so a
-// value outside the lists is a bug, not a client problem (a plain error is a 500).
-function toPlanId(value: string): PlanId {
-  const planId = PLAN_IDS.find((candidate) => candidate === value);
-  if (planId === undefined) {
-    throw new Error("Unknown plan in the database");
-  }
-  return planId;
-}
-
+// The row of a signed-in session exists and its destination column has a CHECK, so
+// a value outside the list is a bug, not a client problem (a plain error is a 500).
 function toJurisdiction(value: string): Jurisdiction {
   const jurisdiction = JURISDICTIONS.find((candidate) => candidate === value);
   if (jurisdiction === undefined) {
@@ -120,7 +112,7 @@ export class WorkspacesService {
     if (row === undefined) {
       throw new AppError(404, "not_found", "Resource not found");
     }
-    const plan = toPlanId(row.plan);
+    const plan = requirePlanId(row.plan);
     return { plan, limits: this.plans.get(plan).limits };
   }
 
@@ -130,7 +122,7 @@ export class WorkspacesService {
     row: WorkspaceRow,
     now: Date,
   ): Promise<WorkspaceResponse> {
-    const plan = toPlanId(row.plan);
+    const plan = requirePlanId(row.plan);
     const limits = this.plans.get(plan).limits;
     const counts = await this.usage.read(
       workspaceId,

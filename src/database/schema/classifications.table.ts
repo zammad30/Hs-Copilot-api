@@ -5,6 +5,7 @@ import {
   foreignKey,
   index,
   jsonb,
+  integer,
   numeric,
   pgTable,
   text,
@@ -20,6 +21,7 @@ import {
 } from "../../common/classification/classification-constants.js";
 import { JURISDICTIONS } from "../../common/jurisdictions/jurisdiction.js";
 import { isOneOf } from "./check-helpers.js";
+import { batches } from "./batches.table.js";
 import { workspaces } from "./workspaces.table.js";
 
 // One row per classification. Codes are stored as digits only (contract,
@@ -62,6 +64,10 @@ export const classifications = pgTable(
     prevFinalCode: text("prev_final_code"),
     prevOverridden: boolean("prev_overridden"),
     prevPath: jsonb("prev_path"),
+    // Set only for a row made by a batch upload. batch_row is the line number as a
+    // spreadsheet shows it (the header is row 1, so the first data row is 2).
+    batchId: uuid("batch_id"),
+    batchRow: integer("batch_row"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -77,6 +83,17 @@ export const classifications = pgTable(
     index("classifications_workspace_updated_idx").on(table.workspaceId, table.updatedAt, table.id),
     index("classifications_workspace_created_idx").on(table.workspaceId, table.createdAt, table.id),
     index("classifications_workspace_status_idx").on(table.workspaceId, table.status),
+    // Rows of a batch in file order, and the same row number only once per batch.
+    unique("classifications_batch_row_key").on(table.batchId, table.batchRow),
+    foreignKey({
+      name: "classifications_batch_fkey",
+      columns: [table.workspaceId, table.batchId],
+      foreignColumns: [batches.workspaceId, batches.id],
+    }),
+    check(
+      "classifications_batch_columns",
+      sql`(${table.batchId} is null and ${table.batchRow} is null) or (${table.batchId} is not null and ${table.batchRow} >= 2)`,
+    ),
     check(
       "classifications_description_length",
       sql`char_length(${table.description}) between 1 and ${sql.raw(String(DESCRIPTION_MAX))}`,

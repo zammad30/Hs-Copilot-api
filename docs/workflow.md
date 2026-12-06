@@ -35,8 +35,8 @@ One small task at a time. Never more than one module or one concern per task.
 | 3     | Auth, sessions, roles, members, plans catalog, seed                                                | done                      |
 | 4     | Workspace endpoints, plan limits, usage, expiry                                                    | done                      |
 | 5     | Classifications, decisions, audit trail, review rules                                              | done                      |
-| 6     | Batches and export                                                                                 |                           |
-| 7     | Tariff data ingestion, code and path validation                                                    |                           |
+| 6     | Batches and export                                                                                 | done (6a, 6b and 6c)      |
+| 7     | Tariff data ingestion, code and path validation                                                    | 7a and 7b done (US_HTS)   |
 | 8     | Agent runs, FastAPI connection                                                                     |                           |
 | 9     | Switch the frontend to the real API, deploy backend, then frontend                                 |                           |
 
@@ -111,10 +111,28 @@ Each task is planned first. No new dependency is expected. One migration (`class
 | 5d   | (done) `GET /classifications` (filters, sort, search, `expiring`, paging) and `DELETE /classifications/:id`                                                                                                                                              |
 | 5e   | (done, Phase 5 is done) `POST /classifications/:id/decision` (reviewer and admin, one transaction with the row lock) with three concurrency tests, the seed extension (8 sample classifications as a second step that also tops up a seeded database), docs closing Phase 5                                                                                               |
 
-Phase 5 tidy (leftovers found while building, not fixed yet, each its own small task):
+### Phase 7 tasks
 
-- `SessionRepository.deleteExpired` uses `IN (select ... limit ... for update skip locked)` and may delete more rows than its limit, like the bug found and fixed in `ClassificationRepository.deleteExpired` (the test that found it is in `test/classifications-repository.e2e-spec.ts`).
-- `members.service.ts` and `workspaces.service.ts` still have private copies of the plan id lookup (`toPlanId`). `findPlanId` in `src/common/plans/plan-id.ts` (used by `UsageService`) is the shared one.
+Each task is planned first. No new dependency. Two migrations come in 7a (`tariff_tables`, generated with drizzle-kit, and `tariff_search_index`, custom SQL). Only `US_HTS` gets real data, the other five destinations stay sample. I download the USITC JSON file myself into the git-ignored `data/` folder and run `db:migrate` and `db:tariff-import` myself.
+
+| Task | Work                                                                                                                                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 7a   | (done) Tables `tariff_editions` and `tariff_lines`, `TariffRepository`, pure USITC parser with a small fixture, `db:tariff-import` (guard, command, context, one transaction, idempotent by checksum), the exact-path exemption of `tariff-import.context.ts` in the import rule, `data/` in `.gitignore` |
+| 7b   | (done) Async `TariffService` (leaf code check for every decision that carries a code, path resolver, full-text search), `isSample` rules, the stub engine on the real tariff, wiring in create, decisions, batches and the seed, contract clarifications (Destinations, path, evidence)                    |
+| 7c   | Not planned yet: the run on Neon (by hand), the deploy-checklist rows, chapter titles from the USITC source if the file has them, the evaluation summary `htsSnapshot`                                                                                                                              |
+
+### Phase 6 tasks
+
+Each task is planned first. No new dependency. One migration (`0006_batches`) comes in 6a, generated with drizzle-kit, no custom SQL.
+
+| Task | Work                                                                                                                                                                                                                                                                                                  |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 6a   | (done) Migration (`batches`, `classifications.batch_id` and `batch_row`), `UsageService.assertBatchUploadAllowed` and `consumeBatch` with race tests, the pure CSV parser and mapping checks, the multipart plumbing, `POST /batches` (batch, placeholder records, not-started runs, usage last), `GET /batches/:id`, `GET /batches/:id/items` |
+| 6b   | (done) `BatchProcessor` and the after-response kicks (upload, resume, GET), pause, resume, bulk approve, the failed count for a pending row that is deleted or expires, the cleanup of empty batches, the concurrency tests                                                                          |
+| 6c   | (done, Phase 6 is done) `GET /export/classifications` (CSV writer, formula guard, chunked stream, truncation header, CORS exposed headers), the two Phase 5 tidy items (`SessionRepository.deleteExpired` limit, shared `toPlanId`), docs closing Phase 6                                                                      |
+
+Phase 5 tidy (leftovers found while building). Done in task 6c: `SessionRepository.deleteExpired` now picks its ids once with a materialized CTE (it can no longer delete more rows than its limit, test in `test/session-sweep.e2e-spec.ts`), and `members.service.ts` and `workspaces.service.ts` use the shared `requirePlanId` of `src/common/plans/plan-id.ts` instead of private copies. Still open, each its own small task:
+
 - The cleanup of expired classifications has one timestamp per process, so a busy process cleans one workspace per minute. Reads hide expired records anyway. A timestamp per workspace is the change if that is ever too slow.
 - The seed top up of the sample classifications (task 5e) counts the workspace's classifications and writes in separate steps with no lock, so two `db:seed` runs at the same moment could both write the samples. It is a manual command. A lock on the workspace row would close it if it ever matters.
 

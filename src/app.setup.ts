@@ -27,7 +27,8 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
     origin: [...config.corsOrigins],
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    exposedHeaders: ["X-Request-Id", "Retry-After"],
+    // The export download needs the file name and the truncation flag in the browser.
+    exposedHeaders: ["X-Request-Id", "Retry-After", "Content-Disposition", "X-Export-Truncated"],
   });
   // After CORS (which answers the preflight itself) and before the content type
   // check and the body parser, so a bad Origin gets 403 before any 400 or 413.

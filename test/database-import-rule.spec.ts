@@ -28,11 +28,35 @@ describe("database-imports rule", () => {
       "src/app.factory.ts",
       "src/app.module.ts",
       "src/modules/seed/seed.context.ts",
+      "src/modules/tariff/tariff-import.context.ts",
       "test/support/test-database.ts",
       "drizzle.config.ts",
       "scripts/anything.mjs",
     ])("%s", (file) => {
       expect(findDatabaseImportViolations(file, text)).toEqual([]);
+    });
+  });
+
+  describe("the tariff files", () => {
+    const text = [
+      'import { Pool } from "pg";',
+      'import { DatabaseModule } from "../../database/database.module.js";',
+    ].join("\n");
+
+    it.each([
+      "src/modules/tariff/tariff.service.ts",
+      "src/modules/tariff/tariff-import.service.ts",
+      "src/modules/tariff/tariff-import.command.ts",
+      "src/modules/tariff/tariff-import.main.ts",
+      "src/modules/tariff/tariff-import.context.ts.bak.ts",
+    ])("still blocks %s from importing the database", (file) => {
+      expect(findDatabaseImportViolations(file, text)).toHaveLength(2);
+    });
+
+    it("lets the tariff repository import the database like every repository", () => {
+      expect(findDatabaseImportViolations("src/modules/tariff/tariff.repository.ts", text)).toEqual(
+        [],
+      );
     });
   });
 

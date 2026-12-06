@@ -3,6 +3,7 @@ import { readDatabaseErrorCode } from "../../common/errors/error-code.js";
 import { IdGenerator } from "../../common/ids/id-generator.js";
 import { parseWorkspaceId } from "../../common/ids/workspace-id.js";
 import type { WorkspaceId } from "../../common/ids/workspace-id.js";
+import type { Jurisdiction } from "../../common/jurisdictions/jurisdiction.js";
 import { Clock } from "../../common/time/clock.js";
 import { generateToken, hashToken } from "../../common/tokens/opaque-token.js";
 import { TransactionRunner } from "../../database/transaction-runner.js";
@@ -12,6 +13,7 @@ import { ClassificationEngine } from "../agent-runs/classification-engine.js";
 import { PasswordHasher } from "../auth/password-hasher.service.js";
 import { ReviewRulesService } from "../review-rules/review-rules.service.js";
 import { TariffService } from "../tariff/tariff.service.js";
+import type { PathResolver } from "../tariff/tariff.service.js";
 import { UsageService } from "../workspaces/usage.service.js";
 import {
   formatAlreadySeeded,
@@ -137,11 +139,36 @@ export class SeedService {
         }),
       ),
     );
+    // The pure builder is synchronous, so the tariff lines for the paths are loaded
+    // first, one query per destination. A destination without imported data gets
+    // the sample path.
+    const codesByJurisdiction = new Map<Jurisdiction, string[]>();
+    for (const [index, spec] of SAMPLE_SPECS.entries()) {
+      const codes = codesByJurisdiction.get(spec.jurisdiction) ?? [];
+      codes.push(results[index]?.suggestedCode ?? "");
+      for (const step of spec.steps) {
+        if (step.action === "override") {
+          codes.push(step.code);
+        }
+      }
+      codesByJurisdiction.set(spec.jurisdiction, codes);
+    }
+    const resolvers = new Map<Jurisdiction, PathResolver>();
+    for (const [jurisdiction, codes] of codesByJurisdiction) {
+      resolvers.set(
+        jurisdiction,
+        await this.tariff.pathResolver(
+          jurisdiction,
+          codes.filter((code) => code !== ""),
+        ),
+      );
+    }
     return buildSampleRecords({
       now,
       ids: this.ids,
       results,
-      pathFor: (jurisdiction, digits) => this.tariff.buildPath(jurisdiction, digits),
+      pathFor: (jurisdiction, digits) =>
+        resolvers.get(jurisdiction)?.(digits) ?? this.tariff.buildPath(jurisdiction, digits),
     });
   }
 

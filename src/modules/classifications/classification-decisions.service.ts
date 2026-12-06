@@ -75,6 +75,16 @@ export class ClassificationDecisionsService {
         throw new AppError(409, "invalid_state", "The classification is still being processed");
       }
 
+      // The pure rules are synchronous, so the tariff lines the paths need are
+      // loaded first (plain reads on the same connection, no extra lock).
+      const pathFor = await this.tariff.pathResolver(
+        current.jurisdiction,
+        [
+          current.suggestedCode,
+          ...("code" in decision && decision.code !== undefined ? [decision.code] : []),
+        ].filter((code) => code !== ""),
+        tx,
+      );
       const result = applyDecision({
         current: {
           status: current.status,
@@ -85,7 +95,7 @@ export class ClassificationDecisionsService {
         snapshot: current.snapshot,
         suggestedCode: current.suggestedCode,
         decision,
-        pathFor: (digits) => this.tariff.buildPath(current.jurisdiction, digits),
+        pathFor,
       });
       if (result.kind === "nothing_to_undo") {
         throw new AppError(409, "nothing_to_undo", "There is no decision to undo");
@@ -142,11 +152,14 @@ export class ClassificationDecisionsService {
         if (input.code === undefined) {
           return { action: "approve" };
         }
-        return { action: "approve", code: this.checkedCode(current.jurisdiction, input.code) };
+        return {
+          action: "approve",
+          code: await this.checkedCode(current.jurisdiction, input.code, tx),
+        };
       }
       case "override": {
         const issues: ValidationIssue[] = [];
-        const code = this.checkCode(current.jurisdiction, input.code, issues);
+        const code = await this.checkCode(current.jurisdiction, input.code, issues, tx);
         if (isReasonRequired && input.reason === undefined) {
           issues.push({ path: "reason", message: "Reason is required" });
         }
@@ -175,21 +188,29 @@ export class ClassificationDecisionsService {
     }
   }
 
-  private checkedCode(jurisdiction: Jurisdiction, input: string): string {
+  private async checkedCode(
+    jurisdiction: Jurisdiction,
+    input: string,
+    tx: Transaction,
+  ): Promise<string> {
     const issues: ValidationIssue[] = [];
-    const code = this.checkCode(jurisdiction, input, issues);
+    const code = await this.checkCode(jurisdiction, input, issues, tx);
     if (code === undefined) {
       throw new ValidationFailedError(issues);
     }
     return code;
   }
 
-  private checkCode(
+  // The length rule of the record's own destination and, for a destination with
+  // imported tariff data, the tariff itself (leaf lines only), for every decision
+  // that carries a code. A plain read on the transaction's connection.
+  private async checkCode(
     jurisdiction: Jurisdiction,
     input: string,
     issues: ValidationIssue[],
-  ): string | undefined {
-    const check = this.tariff.checkImportCode(jurisdiction, input);
+    tx: Transaction,
+  ): Promise<string | undefined> {
+    const check = await this.tariff.checkImportCode(jurisdiction, input, tx);
     if (!check.isValid) {
       issues.push({ path: "code", message: check.message });
       return undefined;

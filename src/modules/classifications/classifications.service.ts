@@ -82,7 +82,11 @@ export class ClassificationsService {
       attributes: input.attributes,
       jurisdiction: input.jurisdiction,
     });
-    const path = this.tariff.buildPath(input.jurisdiction, result.suggestedCode);
+    // Before the transaction, like the engine: plain reads that hold no connection of
+    // the transaction. A destination with real data gets real titles in the path.
+    const path = (await this.tariff.pathResolver(input.jurisdiction, [result.suggestedCode]))(
+      result.suggestedCode,
+    );
 
     await this.runner.run(async (tx) => {
       await this.repository.insert(

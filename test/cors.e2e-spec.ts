@@ -25,6 +25,8 @@ describe("CORS (e2e)", () => {
     const exposed = String(response.headers["access-control-expose-headers"]).split(",");
     expect(exposed).toContain("X-Request-Id");
     expect(exposed).toContain("Retry-After");
+    expect(exposed).toContain("Content-Disposition");
+    expect(exposed).toContain("X-Export-Truncated");
   });
 
   it("sends no Access-Control-Allow-Origin to an origin that is not configured", async () => {

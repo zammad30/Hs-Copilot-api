@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { and, asc, count, desc, eq, gt, ilike, inArray, like, lte, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, like, lt, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   AUDIT_ACTIONS,
@@ -68,6 +68,9 @@ export interface NewClassification {
   readonly model: { readonly version: string; readonly isSample: boolean } | null;
   readonly createdBy: string;
   readonly now: Date;
+  // Set only for a row made by a batch upload.
+  readonly batchId?: string | undefined;
+  readonly batchRow?: number | undefined;
 }
 
 export interface ClassificationRow {
@@ -115,6 +118,25 @@ export interface StoredAuditEntry {
   readonly detail: string;
 }
 
+// A placeholder row of a batch that waits for its result.
+export interface PendingBatchRowData {
+  readonly id: string;
+  readonly description: string;
+  readonly material: string | null;
+  readonly jurisdiction: Jurisdiction;
+}
+
+// What a finished run writes into its record.
+export interface CompletedValues {
+  readonly suggestedCode: string;
+  readonly confidence: number;
+  // Stored as jsonb. The engine's own types are readonly, so they are not narrowed here.
+  readonly candidates: readonly object[];
+  readonly evidence: readonly object[];
+  readonly path: readonly PathLevel[];
+  readonly model: { readonly version: string; readonly isSample: boolean };
+}
+
 export interface FindOptions {
   // Locks the row FOR UPDATE OF classifications, inside a transaction.
   readonly lock?: boolean;
@@ -154,6 +176,8 @@ function toAuditAction(value: string): AuditAction {
 // `codeDigits` a digits-only term that also matches the stored codes.
 export interface ClassificationFilter {
   readonly createdAfter: Date;
+  // Only the rows of this batch (the items of a batch).
+  readonly batchId?: string;
   readonly expiringUntil?: Date;
   readonly statuses?: readonly ClassificationStatus[];
   readonly descriptionPattern?: string;
@@ -162,6 +186,17 @@ export interface ClassificationFilter {
     readonly field: "updatedAt" | "createdAt" | "confidence";
     readonly descending: boolean;
   };
+}
+
+// Where the next export chunk starts: the sort key (as text) and id of the last row.
+export interface ExportCursor {
+  readonly sortKey: string;
+  readonly id: string;
+}
+
+export interface ExportChunkRow {
+  readonly row: ClassificationRow;
+  readonly sortKey: string;
 }
 
 const SORT_COLUMNS = {
@@ -175,6 +210,9 @@ function filterConditions(workspaceId: WorkspaceId, filter: ClassificationFilter
     eq(classifications.workspaceId, workspaceId),
     gt(classifications.createdAt, filter.createdAfter),
   ];
+  if (filter.batchId !== undefined) {
+    conditions.push(eq(classifications.batchId, filter.batchId));
+  }
   if (filter.expiringUntil !== undefined) {
     conditions.push(lte(classifications.createdAt, filter.expiringUntil));
   }
@@ -254,29 +292,68 @@ export class ClassificationRepository {
   constructor(@Inject(DATABASE) private readonly db: Database) {}
 
   async insert(workspaceId: WorkspaceId, row: NewClassification, tx?: Transaction): Promise<void> {
+    await this.insertMany(workspaceId, [row], tx);
+  }
+
+  // One multi-row statement, so a batch of 500 rows is one round trip.
+  async insertMany(
+    workspaceId: WorkspaceId,
+    rows: readonly NewClassification[],
+    tx?: Transaction,
+  ): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
     await executorOf(this.db, tx)
       .insert(classifications)
-      .values({
-        id: row.id,
-        workspaceId,
-        description: row.description,
-        sku: row.sku ?? null,
-        material: row.material ?? null,
-        intendedUse: row.intendedUse ?? null,
-        origin: row.origin ?? null,
-        jurisdiction: row.jurisdiction,
-        suggestedCode: row.suggestedCode,
-        confidence: row.confidence.toFixed(1),
-        status: row.status,
-        candidates: [...row.candidates],
-        evidence: [...row.evidence],
-        path: row.path === null ? null : [...row.path],
-        modelVersion: row.model?.version ?? null,
-        modelIsSample: row.model?.isSample ?? null,
-        createdBy: row.createdBy,
-        createdAt: row.now,
-        updatedAt: row.now,
-      });
+      .values(
+        rows.map((row) => ({
+          id: row.id,
+          workspaceId,
+          description: row.description,
+          sku: row.sku ?? null,
+          material: row.material ?? null,
+          intendedUse: row.intendedUse ?? null,
+          origin: row.origin ?? null,
+          jurisdiction: row.jurisdiction,
+          suggestedCode: row.suggestedCode,
+          confidence: row.confidence.toFixed(1),
+          status: row.status,
+          candidates: [...row.candidates],
+          evidence: [...row.evidence],
+          path: row.path === null ? null : [...row.path],
+          modelVersion: row.model?.version ?? null,
+          modelIsSample: row.model?.isSample ?? null,
+          createdBy: row.createdBy,
+          batchId: row.batchId ?? null,
+          batchRow: row.batchRow ?? null,
+          createdAt: row.now,
+          updatedAt: row.now,
+        })),
+      );
+  }
+
+  async insertAuditEntries(
+    workspaceId: WorkspaceId,
+    entries: readonly NewAuditEntry[],
+    tx?: Transaction,
+  ): Promise<void> {
+    if (entries.length === 0) {
+      return;
+    }
+    await executorOf(this.db, tx)
+      .insert(classificationAuditEntries)
+      .values(
+        entries.map((entry) => ({
+          id: entry.id,
+          workspaceId,
+          classificationId: entry.classificationId,
+          at: entry.at,
+          actor: entry.actor,
+          action: entry.action,
+          detail: entry.detail,
+        })),
+      );
   }
 
   async insertAuditEntry(
@@ -394,6 +471,44 @@ export class ClassificationRepository {
     return rows[0]?.total ?? 0;
   }
 
+  // One chunk of the export, in the order of the list, after the cursor (keyset
+  // paging, so a chunk costs the same however far the export is). The sort key of
+  // each row comes back as text and is cast back in the next query: a Date holds
+  // milliseconds and the column microseconds, so a Date cursor could skip rows.
+  // Summaries only (no jsonb is read). The filter carries the expiry cutoff.
+  async listExportChunk(
+    workspaceId: WorkspaceId,
+    filter: ClassificationFilter,
+    after: ExportCursor | undefined,
+    limit: number,
+    tx?: Transaction,
+  ): Promise<ExportChunkRow[]> {
+    const column = SORT_COLUMNS[filter.sort.field];
+    const conditions = [filterConditions(workspaceId, filter)];
+    if (after !== undefined) {
+      const key =
+        filter.sort.field === "confidence"
+          ? sql`${after.sortKey}::numeric`
+          : sql`${after.sortKey}::timestamptz`;
+      conditions.push(
+        or(
+          filter.sort.descending ? lt(column, key) : gt(column, key),
+          and(eq(column, key), gt(classifications.id, after.id)),
+        ),
+      );
+    }
+    const rows = await executorOf(this.db, tx)
+      .select({ row: classifications, sortKey: sql<string>`${column}::text` })
+      .from(classifications)
+      .where(and(...conditions))
+      .orderBy(filter.sort.descending ? desc(column) : asc(column), asc(classifications.id))
+      .limit(limit);
+    return rows.map((found) => ({
+      row: toClassificationRow(found.row, null, true),
+      sortKey: found.sortKey,
+    }));
+  }
+
   // Writes the result of a decision: the new state, the undo snapshot (null clears
   // it) and updated_at. Returns the number of rows changed (0 when the record is
   // gone or belongs to another workspace).
@@ -427,37 +542,158 @@ export class ClassificationRepository {
   }
 
   // The audit entries and the run go with it by cascade (the hard delete of the
-  // contract).
+  // contract). A record of a batch that was still pending (no result yet) counts as
+  // failed in its batch, in the same statement and so the same transaction, so the
+  // batch can still complete (docs/decisions.md, 2026-12-05). This is the one place
+  // this repository writes the batches table, and it writes only batches.failed
+  // (docs/architecture.md, section 4, rule 1).
   async deleteById(workspaceId: WorkspaceId, id: string, tx?: Transaction): Promise<number> {
-    const deleted = await executorOf(this.db, tx)
-      .delete(classifications)
-      .where(and(eq(classifications.workspaceId, workspaceId), eq(classifications.id, id)))
-      .returning({ id: classifications.id });
-    return deleted.length;
+    const result = await executorOf(this.db, tx).execute<{ removed: number }>(sql`
+      with deleted as (
+        delete from classifications
+        where workspace_id = ${workspaceId} and id = ${id}
+        returning batch_id, suggested_code
+      ), bumped as (
+        update batches set failed = batches.failed + pending.total
+        from (
+          select batch_id, count(*)::int as total from deleted
+          where batch_id is not null and suggested_code = ''
+          group by batch_id
+        ) as pending
+        where batches.workspace_id = ${workspaceId} and batches.id = pending.batch_id
+        returning batches.id
+      )
+      select count(*)::int as removed from deleted`);
+    return result.rows[0]?.removed ?? 0;
   }
 
   // The cleanup of expired records (created_at <= cutoff) of one workspace, at
   // most `limit` rows, skipping rows that are locked. Returns how many it removed.
+  // Pending rows of a batch count as failed in their batch, like a delete.
   async deleteExpired(
     workspaceId: WorkspaceId,
     cutoff: Date,
     limit: number,
     tx?: Transaction,
   ): Promise<number> {
-    // The ids are picked once, as an array, and then deleted. A plain `IN (select
-    // ... limit ... for update skip locked)` lets Postgres run the subquery again
-    // for each row, which removed more rows than the limit (shown by the test).
-    const result = await executorOf(this.db, tx).execute(sql`
-      delete from ${classifications}
-      where ${classifications.workspaceId} = ${workspaceId}
-        and ${classifications.id} = any(array(
-          select ${classifications.id} from ${classifications}
-          where ${classifications.workspaceId} = ${workspaceId}
-            and ${classifications.createdAt} <= ${cutoff.toISOString()}::timestamptz
-          order by ${classifications.createdAt}
-          limit ${limit}
-          for update skip locked
-        ))`);
-    return result.rowCount ?? 0;
+    // The ids are picked once, as a materialized CTE, and then deleted. A plain
+    // `IN (select ... limit ... for update skip locked)` lets Postgres run the
+    // subquery again for each row, which removed more rows than the limit (shown by
+    // the test).
+    const result = await executorOf(this.db, tx).execute<{ removed: number }>(sql`
+      with doomed as materialized (
+        select id from classifications
+        where workspace_id = ${workspaceId}
+          and created_at <= ${cutoff.toISOString()}::timestamptz
+        order by created_at
+        limit ${limit}
+        for update skip locked
+      ), deleted as (
+        delete from classifications
+        where workspace_id = ${workspaceId} and id = any(array(select id from doomed))
+        returning batch_id, suggested_code
+      ), bumped as (
+        update batches set failed = batches.failed + pending.total
+        from (
+          select batch_id, count(*)::int as total from deleted
+          where batch_id is not null and suggested_code = ''
+          group by batch_id
+        ) as pending
+        where batches.workspace_id = ${workspaceId} and batches.id = pending.batch_id
+        returning batches.id
+      )
+      select count(*)::int as removed from deleted`);
+    return result.rows[0]?.removed ?? 0;
+  }
+
+  // The next pending rows of a batch (no result yet, not expired), in file order,
+  // locked FOR UPDATE SKIP LOCKED: a row that a delete or a decision holds is left
+  // for the next chunk and the processor never waits for a row lock.
+  async lockPendingBatchRows(
+    workspaceId: WorkspaceId,
+    batchId: string,
+    createdAfter: Date,
+    limit: number,
+    tx: Transaction,
+  ): Promise<PendingBatchRowData[]> {
+    const rows = await executorOf(this.db, tx)
+      .select({
+        id: classifications.id,
+        description: classifications.description,
+        material: classifications.material,
+        jurisdiction: classifications.jurisdiction,
+      })
+      .from(classifications)
+      .where(
+        and(
+          eq(classifications.workspaceId, workspaceId),
+          eq(classifications.batchId, batchId),
+          eq(classifications.suggestedCode, ""),
+          gt(classifications.createdAt, createdAfter),
+        ),
+      )
+      .orderBy(asc(classifications.batchRow))
+      .limit(limit)
+      .for("update", { skipLocked: true });
+    return rows.map((row) => ({ ...row, jurisdiction: toJurisdiction(row.jurisdiction) }));
+  }
+
+  // Writes the result of a run into its placeholder record. Only a record that is
+  // still a placeholder (suggested_code = '') is changed, so a row is completed at
+  // most once. Returns the rows changed.
+  async completeBatchRow(
+    workspaceId: WorkspaceId,
+    id: string,
+    result: CompletedValues,
+    now: Date,
+    tx: Transaction,
+  ): Promise<number> {
+    const updated = await executorOf(this.db, tx)
+      .update(classifications)
+      .set({
+        suggestedCode: result.suggestedCode,
+        confidence: result.confidence.toFixed(1),
+        status: "needs_review",
+        candidates: [...result.candidates],
+        evidence: [...result.evidence],
+        path: [...result.path],
+        modelVersion: result.model.version,
+        modelIsSample: result.model.isSample,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(classifications.workspaceId, workspaceId),
+          eq(classifications.id, id),
+          eq(classifications.suggestedCode, ""),
+        ),
+      )
+      .returning({ id: classifications.id });
+    return updated.length;
+  }
+
+  // Every non-expired record of a batch, locked FOR UPDATE in id order, for the bulk
+  // approve. The values are the ones after any wait for a lock, so a record that
+  // was decided meanwhile is seen as decided. Single decisions lock one row and
+  // never take the batch row, so there is no lock cycle with this.
+  async lockBatchRows(
+    workspaceId: WorkspaceId,
+    batchId: string,
+    createdAfter: Date,
+    tx: Transaction,
+  ): Promise<ClassificationRow[]> {
+    const rows = await executorOf(this.db, tx)
+      .select({ row: classifications })
+      .from(classifications)
+      .where(
+        and(
+          eq(classifications.workspaceId, workspaceId),
+          eq(classifications.batchId, batchId),
+          gt(classifications.createdAt, createdAfter),
+        ),
+      )
+      .orderBy(asc(classifications.id))
+      .for("update");
+    return rows.map((found) => toClassificationRow(found.row, null, false));
   }
 }

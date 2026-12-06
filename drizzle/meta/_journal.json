@@ -43,6 +43,27 @@
       "when": 1796403861283,
       "tag": "0005_classifications",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796410359289,
+      "tag": "0006_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796454559531,
+      "tag": "0007_tariff_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796454562939,
+      "tag": "0008_tariff_search_index",
+      "breakpoints": true
     }
   ]
 }

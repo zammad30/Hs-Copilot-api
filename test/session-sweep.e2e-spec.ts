@@ -165,6 +165,19 @@ describe("sweep of expired sessions (e2e)", () => {
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
+  // A plain `IN (select ... limit ... for update skip locked)` runs the subquery
+  // again for each row and removed more rows than the limit. Called directly, so
+  // the test does not depend on the sign-in that triggers the sweep.
+  it("never deletes more rows than its limit", async () => {
+    await insertSessions(user, 40, "old", new Date(clock.now().getTime() - DAY_MS));
+    const repository = app.get(SessionRepository, { strict: false });
+
+    const removed = await repository.deleteExpired(clock.now(), 5);
+
+    expect(removed).toBe(5);
+    expect(await countExpired()).toBe(35);
+  });
+
   it("starts after the response is finished and does not hold it back", async () => {
     const events: string[] = [];
     let release: (count: number) => void = () => undefined;

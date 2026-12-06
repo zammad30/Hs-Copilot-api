@@ -1,10 +1,12 @@
 import { Module } from "@nestjs/common";
+import { TariffRepository } from "./tariff.repository.js";
 import { TariffService } from "./tariff.service.js";
 
-// Not global. Phase 5 has the sample implementation only, Phase 7 adds the real
-// tariff data behind the same service. Used by classifications.
+// Not global. The repository stays private, other modules use the service. Used by
+// classifications, agent-runs and the seed. The import command has its own module
+// (tariff-import.module.ts) and is never part of the app.
 @Module({
-  providers: [TariffService],
+  providers: [TariffRepository, TariffService],
   exports: [TariffService],
 })
 export class TariffModule {}

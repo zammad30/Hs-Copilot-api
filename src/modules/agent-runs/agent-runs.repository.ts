@@ -67,6 +67,51 @@ export class AgentRunRepository {
       });
   }
 
+  // One multi-row statement for a batch. The classifications must already be in the
+  // same transaction.
+  async insertMany(
+    workspaceId: WorkspaceId,
+    runs: readonly NewAgentRun[],
+    tx?: Transaction,
+  ): Promise<void> {
+    if (runs.length === 0) {
+      return;
+    }
+    await executorOf(this.db, tx)
+      .insert(agentRuns)
+      .values(
+        runs.map((run) => ({
+          id: run.id,
+          workspaceId,
+          classificationId: run.classificationId,
+          steps: [...run.steps],
+          question: null,
+          error: null,
+          createdAt: run.now,
+          updatedAt: run.now,
+        })),
+      );
+  }
+
+  // Marks the run of a classification as done with the steps the engine reported.
+  async completeByClassification(
+    workspaceId: WorkspaceId,
+    classificationId: string,
+    steps: readonly AgentRunStep[],
+    now: Date,
+    tx: Transaction,
+  ): Promise<void> {
+    await executorOf(this.db, tx)
+      .update(agentRuns)
+      .set({ steps: [...steps], updatedAt: now })
+      .where(
+        and(
+          eq(agentRuns.workspaceId, workspaceId),
+          eq(agentRuns.classificationId, classificationId),
+        ),
+      );
+  }
+
   async findById(
     workspaceId: WorkspaceId,
     id: string,
