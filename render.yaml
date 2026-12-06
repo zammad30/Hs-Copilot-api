@@ -1,0 +1,31 @@
+# Render blueprint for the API (free web service, Frankfurt).
+# No healthCheckPath on purpose: GET /api/v1/health pings the database, so a
+# platform health check every few seconds would keep the Neon compute awake and
+# use up its free compute hours.
+# DATABASE_DIRECT_URL and SEED_PASSWORD are tooling variables for db:migrate,
+# db:seed and the tariff import. They are never set on the host.
+services:
+  - type: web
+    name: hs-copilot-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    # Render sets NODE_ENV=production at build time, which would skip the dev
+    # dependencies that nest build needs.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm run start:prod
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.22.3
+      - key: TRUST_PROXY_HOPS
+        value: "2"
+      - key: PASSWORD_HASH_LOG_N
+        value: "16"
+      - key: DATABASE_POOL_MAX
+        value: "5"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
