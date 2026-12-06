@@ -25,6 +25,7 @@ function setup(options: {
   readError?: unknown;
   bytes?: Uint8Array;
   closeError?: unknown;
+  contextError?: unknown;
 }) {
   const out: string[] = [];
   const err: string[] = [];
@@ -36,19 +37,24 @@ function setup(options: {
   const close = vi.fn(() =>
     options.closeError === undefined ? Promise.resolve() : Promise.reject(options.closeError),
   );
-  const deps: TariffImportDeps = {
-    createContext: vi.fn(() => Promise.resolve({ service: { importFile } as never, close })),
-    readFile: vi.fn(() =>
-      options.readError === undefined
-        ? Promise.resolve(options.bytes ?? new Uint8Array([123, 125]))
-        : Promise.reject(options.readError),
-    ),
-  };
+  const createContext = vi.fn(() =>
+    options.contextError === undefined
+      ? Promise.resolve({ service: { importFile } as never, close })
+      : Promise.reject(options.contextError),
+  );
+  const readFile = vi.fn(() =>
+    options.readError === undefined
+      ? Promise.resolve(options.bytes ?? new Uint8Array([123, 125]))
+      : Promise.reject(options.readError),
+  );
+  const deps: TariffImportDeps = { createContext, readFile };
   return {
     out,
     err,
     importFile,
     close,
+    createContext,
+    readFile,
     deps,
     io: { stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t) },
   };
@@ -100,7 +106,7 @@ describe("runTariffImportCommand", () => {
     expect(await runTariffImportCommand(RAW, ["--file"], run.io, run.deps)).toBe(1);
 
     expect(run.err).toEqual([TARIFF_IMPORT_USAGE]);
-    expect(run.deps.createContext).not.toHaveBeenCalled();
+    expect(run.createContext).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -119,8 +125,8 @@ describe("runTariffImportCommand", () => {
 
     expect(await runTariffImportCommand(raw, ARGS, run.io, run.deps)).toBe(1);
 
-    expect(run.deps.createContext).not.toHaveBeenCalled();
-    expect(run.deps.readFile).not.toHaveBeenCalled();
+    expect(run.createContext).not.toHaveBeenCalled();
+    expect(run.readFile).not.toHaveBeenCalled();
   });
 
   it("imports, prints the summary and closes the context, never the URL or password", async () => {
@@ -156,7 +162,7 @@ describe("runTariffImportCommand", () => {
 
     expect(run.err.join("")).toContain("The file could not be read.");
     expect(run.err.join("")).not.toContain("secret-path");
-    expect(run.deps.createContext).not.toHaveBeenCalled();
+    expect(run.createContext).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -167,7 +173,7 @@ describe("runTariffImportCommand", () => {
 
     expect(await runTariffImportCommand(RAW, ARGS, run.io, run.deps)).toBe(1);
 
-    expect(run.deps.createContext).not.toHaveBeenCalled();
+    expect(run.createContext).not.toHaveBeenCalled();
   });
 
   it("lists the problems of a refused file and still closes the context", async () => {
@@ -193,12 +199,11 @@ describe("runTariffImportCommand", () => {
   });
 
   it("fails when the context cannot be built, with the code only", async () => {
-    const run = setup({});
-    run.deps.createContext = vi.fn(() =>
-      Promise.reject(
-        Object.assign(new Error("password for secret-user"), { code: "ECONNREFUSED" }),
-      ),
-    );
+    const run = setup({
+      contextError: Object.assign(new Error("password for secret-user"), {
+        code: "ECONNREFUSED",
+      }),
+    });
 
     expect(await runTariffImportCommand(RAW, ARGS, run.io, run.deps)).toBe(1);
 

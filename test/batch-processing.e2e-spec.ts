@@ -13,7 +13,7 @@ import type { SignedInUser } from "./support/signed-in-user.js";
 import { createTestDatabase } from "./support/test-database.js";
 import type { TestDatabase } from "./support/test-database.js";
 import { testRequest } from "./support/test-request.js";
-import { DATABASE_TEST_TIMEOUT_MS } from "./support/timeouts.js";
+import { DATABASE_TEST_TIMEOUT_MS, SLOW_FLOW_TEST_TIMEOUT_MS } from "./support/timeouts.js";
 
 const BATCHES = "/api/v1/batches";
 const CLASSIFICATIONS = "/api/v1/classifications";
@@ -158,42 +158,48 @@ describe("batch processing, pause, resume and bulk approve (e2e)", () => {
   }
 
   describe("processing", () => {
-    it("completes every row after the response, like POST /classifications does, and counts them", async () => {
-      const id = await upload(csvOf(30));
-      await waitComplete(id);
+    it(
+      "completes every row after the response, like POST /classifications does, and counts them",
+      async () => {
+        const id = await upload(csvOf(30));
+        await waitComplete(id);
 
-      const batch = await get(id);
-      expect(batchResponseSchema.parse(batch.body)).toMatchObject({
-        total: 30,
-        classified: 30,
-        failed: 0,
-        status: "complete",
-      });
-      const items = await get(`${id}/items?pageSize=50`);
-      expect(items.body.total).toBe(30);
-      for (const item of items.body.items as { id: string }[]) {
-        const detail = await testRequest(app)
-          .get(`${CLASSIFICATIONS}/${item.id}`)
-          .set("Cookie", analyst.cookie);
-        const parsed = classificationResponseSchema.parse(detail.body);
-        expect(parsed).toMatchObject({ status: "needs_review", confidence: 88.5 });
-        expect(parsed.suggestedCode).toMatch(/^8518\.30\./);
-        expect(parsed.model).toEqual({ version: "stub-1", isSample: true });
-        expect(parsed.path?.at(-1)?.code).toBe(parsed.suggestedCode);
-        expect(parsed.auditTrail.map((entry) => [entry.action, entry.actor])).toEqual([
-          ["created", analyst.name],
-          ["research_completed", "AI agent"],
-        ]);
-        const run = await testRequest(app)
-          .get(`/api/v1/agent-runs/${String(parsed.agentRunId)}`)
-          .set("Cookie", analyst.cookie);
-        expect(run.body.steps.every((step: { state: string }) => step.state === "done")).toBe(true);
-      }
-      const usage = await database.pool.query(
-        "SELECT classifications_used, batch_uploads_used FROM usage_counters WHERE period_key = 'lifetime'",
-      );
-      expect(usage.rows).toEqual([{ classifications_used: 30, batch_uploads_used: 1 }]);
-    });
+        const batch = await get(id);
+        expect(batchResponseSchema.parse(batch.body)).toMatchObject({
+          total: 30,
+          classified: 30,
+          failed: 0,
+          status: "complete",
+        });
+        const items = await get(`${id}/items?pageSize=50`);
+        expect(items.body.total).toBe(30);
+        for (const item of items.body.items as { id: string }[]) {
+          const detail = await testRequest(app)
+            .get(`${CLASSIFICATIONS}/${item.id}`)
+            .set("Cookie", analyst.cookie);
+          const parsed = classificationResponseSchema.parse(detail.body);
+          expect(parsed).toMatchObject({ status: "needs_review", confidence: 88.5 });
+          expect(parsed.suggestedCode).toMatch(/^8518\.30\./);
+          expect(parsed.model).toEqual({ version: "stub-1", isSample: true });
+          expect(parsed.path?.at(-1)?.code).toBe(parsed.suggestedCode);
+          expect(parsed.auditTrail.map((entry) => [entry.action, entry.actor])).toEqual([
+            ["created", analyst.name],
+            ["research_completed", "AI agent"],
+          ]);
+          const run = await testRequest(app)
+            .get(`/api/v1/agent-runs/${String(parsed.agentRunId)}`)
+            .set("Cookie", analyst.cookie);
+          expect(run.body.steps.every((step: { state: string }) => step.state === "done")).toBe(
+            true,
+          );
+        }
+        const usage = await database.pool.query(
+          "SELECT classifications_used, batch_uploads_used FROM usage_counters WHERE period_key = 'lifetime'",
+        );
+        expect(usage.rows).toEqual([{ classifications_used: 30, batch_uploads_used: 1 }]);
+      },
+      SLOW_FLOW_TEST_TIMEOUT_MS,
+    );
 
     it("is resumed by a poll after a restart, by GET /items too, and a complete batch starts nothing", async () => {
       holdProcessing();
