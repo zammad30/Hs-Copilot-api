@@ -8,7 +8,7 @@ import { extname, join, relative } from "node:path";
 import { findDatabaseImportViolations } from "./database-import-rule.mjs";
 
 const ROOT = process.cwd();
-const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git"]);
+const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git", "data"]);
 const SKIP_FILES = new Set(["package-lock.json"]);
 const CODE_EXT = new Set([".ts", ".mts", ".js", ".mjs", ".cjs"]);
 const TEXT_EXT = new Set([...CODE_EXT, ".md", ".json", ".yml", ".yaml", ".txt"]);

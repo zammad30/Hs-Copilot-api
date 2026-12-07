@@ -267,6 +267,44 @@ describe("rate limit on the auth routes (e2e)", () => {
       await reset(app, "2001:db8:1:2:ffff::1").expect(429);
       await reset(app, "2001:db8:1:3::1").expect(200);
     });
+
+    // The deploy value: Vercel rewrite, then the host proxy. The host proxy appends
+    // the address it saw (the Vercel one) and the socket is the host proxy itself,
+    // so with 2 hops the client is the second entry from the right.
+    const CLIENT = "198.51.100.1";
+    const VERCEL = "203.0.113.9";
+    it.each([
+      {
+        name: "a changed spoofed prefix stays in the client bucket",
+        exhaust: (attempt: number) => `10.0.0.${attempt}, ${CLIENT}, ${VERCEL}`,
+        probe: `192.0.2.77, ${CLIENT}, ${VERCEL}`,
+        status: 429,
+      },
+      {
+        name: "another client gets its own bucket",
+        exhaust: (attempt: number) => `10.0.0.${attempt}, ${CLIENT}, ${VERCEL}`,
+        probe: `10.0.0.1, 198.51.100.2, ${VERCEL}`,
+        status: 200,
+      },
+      {
+        name: "a one entry header uses a stable bucket",
+        exhaust: () => CLIENT,
+        probe: CLIENT,
+        status: 429,
+      },
+      {
+        name: "a one entry header of another address uses another bucket",
+        exhaust: () => CLIENT,
+        probe: "198.51.100.2",
+        status: 200,
+      },
+    ])("with 2 hops, $name", async ({ exhaust, probe, status }) => {
+      const app = await build({ trustProxyHops: 2 });
+      for (let attempt = 1; attempt <= LIMIT; attempt += 1) {
+        await reset(app, exhaust(attempt)).expect(200);
+      }
+      await reset(app, probe).expect(status);
+    });
   });
 
   describe("what is stored", () => {
